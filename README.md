@@ -1,23 +1,3 @@
-<div align="center">
-
-## 💖 Thank you, supporters
-
-TubeHaus is free for everyone, with nothing locked. Supporters keep it going, and get **new versions to try first**, **a monthly note on what's coming** and **their name right here**.
-
-**Supporters:** **Sebastian Horst** · **Slakesnake** · **Shivank** · **IndieSupporter8274** · **ClouddancerCH** · **Clint Olson** · **Buzzd** · **ciccio** · **Chris Borowski** · **Frieder** · **RedScho** · **Jhvn T** · **SkyfaR** · **billi379b** · **füsi** · **Juju-956701** · **Tacco** · and everyone who gave anonymously &nbsp;·&nbsp; [full list](SUPPORTERS.md)
-
-[![Support TubeHaus on Ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/tubehaus_official)
-
-</div>
-
-> [!CAUTION]
-> # ⚠️ Cẩn thận với các bản tải TubeHaus giả mạo
-> ## TubeHaus chính thức duy nhất là **[github.com/biolend83/tubehaus](https://github.com/biolend83/tubehaus)**
-> Các bản sao như **`github.com/tubehaus/tubehaus`** **không phải của tôi**. Chúng sao chép trang này nhưng thay các bản tải xuống bằng **`TubeHaus-x64.7z`** và **`TubeHaus-Linux-x64.run`** của riêng chúng, những file này có thể là phần mềm độc hại.
->
-> - TubeHaus **chưa bao giờ** phát hành file `.7z` hay `.run`. Chỉ tải xuống từ **[Releases của kho này](https://github.com/biolend83/tubehaus/releases)** (hoặc các cửa hàng liệt kê bên dưới).
-> - **Nếu bạn đã chạy một trong những file đó:** hãy xóa nó, quét phần mềm độc hại toàn bộ, và đổi các mật khẩu bạn đã dùng trên máy tính đó.
-> - Thấy một bản sao khác? Hãy cho chúng tôi biết trên [Discord](https://discord.gg/GX88xUZMgm) hoặc trong một issue.
 
 <div align="center">
 
