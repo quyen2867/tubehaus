@@ -7,17 +7,13 @@
 
 Trên TV, điện thoại, PC và iPad. Chạy nó trên máy chủ của riêng bạn, hoặc chỉ cần cài ứng dụng.
 
-# 👉 [tube.haus](https://tube.haus) 👈
+# 👉 [tubehaus.tail309f49.ts.net](https://tubehaus.tail309f49.ts.net) 👈
 
 ### Dùng thử ngay trên trình duyệt: không cần cài, không cần máy chủ riêng
 
-**[▶ Mở tube.haus](https://tube.haus)** &nbsp;·&nbsp; miễn phí &nbsp;·&nbsp; tới 4K &nbsp;·&nbsp; không quảng cáo &nbsp;·&nbsp; đăng ký, hoặc vào luôn với tư cách khách
+**[▶ Mở TubeHaus](https://tubehaus.tail309f49.ts.net)** &nbsp;·&nbsp; miễn phí &nbsp;·&nbsp; tới 4K &nbsp;·&nbsp; không quảng cáo &nbsp;·&nbsp; đăng ký, hoặc vào luôn với tư cách khách
 
-Tài khoản giữ kênh đăng ký, lịch sử và danh sách phát của bạn trên tube.haus.
-
-### 🇻🇳 Bản chạy của tôi
-
-**[▶ Mở TubeHaus của tôi](https://tubehaus.tail309f49.ts.net)** — máy chủ tự host, chạy qua Tailscale Funnel (link cố định, HTTPS).
+Tài khoản giữ kênh đăng ký, lịch sử và danh sách phát của bạn trên máy chủ của tôi.
 
 [![Release](https://img.shields.io/github/v/release/biolend83/tubehaus)](https://github.com/biolend83/tubehaus/releases)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
