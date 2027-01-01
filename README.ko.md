@@ -1,23 +1,4 @@
-<div align="center">
 
-## 💖 후원해 주신 분들께 감사드려요
-
-TubeHaus는 모두에게 무료이고 잠긴 기능이 없어요. 후원자 분들이 TubeHaus를 이어가게 해 주세요. 후원자는 **새 버전을 먼저 써 보고**, **매달 개발 소식을 받고**, **바로 여기에 이름이 올라가요**.
-
-**후원자:** **Sebastian Horst** · **Slakesnake** · **Shivank** · **IndieSupporter8274** · **ClouddancerCH** · **Clint Olson** · **Buzzd** · **ciccio** · **Chris Borowski** · **Frieder** · **RedScho** · **Jhvn T** · **SkyfaR** · **billi379b** · **füsi** · **Juju-956701** · **Tacco** · 이름 없이 후원해 주신 분들 &nbsp;·&nbsp; [전체 명단](SUPPORTERS.md)
-
-[![Ko-fi에서 TubeHaus 후원하기](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/tubehaus_official)
-
-</div>
-
-> [!CAUTION]
-> # ⚠️ 가짜 TubeHaus 다운로드 주의
-> ## 공식 TubeHaus는 **[github.com/biolend83/tubehaus](https://github.com/biolend83/tubehaus)** 하나뿐이에요
-> **`github.com/tubehaus/tubehaus`** 같은 복사본은 **제가 만든 게 아니에요**. 이 페이지를 베끼고 다운로드만 **`TubeHaus-x64.7z`**, **`TubeHaus-Linux-x64.run`** 으로 바꿔 놓았는데, 악성코드일 수 있어요.
->
-> - TubeHaus는 `.7z`나 `.run` 파일을 **한 번도** 낸 적이 없어요. **[이 저장소의 Releases](https://github.com/biolend83/tubehaus/releases)**(또는 아래 스토어)에서만 받으세요.
-> - **그 파일을 실행했다면:** 지우고, 전체 악성코드 검사를 하고, 그 컴퓨터에서 쓴 비밀번호를 바꾸세요.
-> - 다른 복사본을 보셨다면 [Discord](https://discord.gg/GX88xUZMgm)나 이슈로 알려 주세요.
 
 <div align="center">
 
