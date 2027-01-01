@@ -5,8 +5,6 @@
 
 # TubeHaus
 
-### YouTube như bạn vẫn biết, chỉ thiếu Google rình mò sau lưng.
-
 Trên TV, điện thoại, PC và iPad. Chạy nó trên máy chủ của riêng bạn, hoặc chỉ cần cài ứng dụng.
 
 # 👉 [tube.haus](https://tube.haus) 👈
