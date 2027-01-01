@@ -27,6 +27,22 @@ services:
       - caddy-data:/data
     depends_on:
       - tubehaus
+      - anubis
+
+  # proof-of-work bot check in front of the site (the "You shall pass" page)
+  anubis:
+    image: ghcr.io/techarohq/anubis:latest
+    restart: unless-stopped
+    environment:
+      BIND: ":8923"
+      TARGET: "http://caddy:8080"
+      POLICY_FNAME: /policy.yaml
+      ED25519_PRIVATE_KEY_HEX: ${ANUBIS_KEY}       # openssl rand -hex 32; keeps passes valid across restarts
+      SERVE_ROBOTS_TXT: "false"
+    volumes:
+      - ./deploy/anubis-policy.yaml:/policy.yaml:ro
+    cap_drop: [ALL]
+    read_only: true
 
   tubehaus:
     # prebuilt for amd64 and arm64; `docker compose up -d --build` builds it from this checkout instead

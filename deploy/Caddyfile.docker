@@ -26,6 +26,10 @@
 		# the proxies in front whose X-Forwarded-For is passed on to the TubeHaus server (see above)
 		trusted_proxies static {$TUBEHAUS_TRUSTED_PROXIES}
 	}
+	servers :8080 {
+		# the inner server behind Anubis: keep the visitor's address Anubis passes along
+		trusted_proxies static private_ranges
+	}
 }
 
 (auth-none) {
@@ -116,8 +120,6 @@
 			header Content-Type application/dash+xml*
 		}
 	}
-	import auth-{$TUBEHAUS_AUTH:auto}
-
 	# privacy and hardening: no referrer to other sites, no FLoC/Topics, no MIME sniffing,
 	# no framing by other sites, and keep search engines out of a private instance
 	header {
@@ -127,6 +129,29 @@
 		Permissions-Policy "interest-cohort=(), browsing-topics=()"
 		-Server
 	}
+
+	# a link shared in a chat: these apps read its title and picture, can't sign in and don't run the page, so the
+	# TubeHaus server answers them with a small page of its own, without the bot check (HT_LINK_PREVIEWS=0 leaves the title out)
+	@linkbot {
+		path /watch /shorts/*
+		header_regexp linkbot User-Agent "(?i)(Discordbot|TelegramBot|Twitterbot|facebookexternalhit|WhatsApp|Slackbot|LinkedInBot|SkypeUriPreview|redditbot|Mastodon|Pleroma|Misskey|Synapse|Iframely|kakaotalk-scrap)"
+	}
+	handle @linkbot {
+		reverse_proxy {$TUBEHAUS_SERVER:tubehaus:3010}
+	}
+
+	# everything else goes through Anubis (proof-of-work bot check) first, then to the inner server on :8080
+	handle {
+		reverse_proxy anubis:8923 {
+			header_up X-Real-Ip {remote_host}
+			flush_interval -1
+		}
+	}
+}
+
+:8080 {
+	import auth-{$TUBEHAUS_AUTH:auto}
+
 	handle /robots.txt {
 		respond <<TXT
 			User-agent: *
@@ -142,16 +167,6 @@
 			root /srv/web/old
 			try_files {path}
 		}
-	}
-
-	# a link shared in a chat: these apps read its title and picture, can't sign in and don't run the page, so the
-	# TubeHaus server answers them with a small page of its own (HT_LINK_PREVIEWS=0 leaves the title out)
-	@linkbot {
-		path /watch /shorts/*
-		header_regexp linkbot User-Agent "(?i)(Discordbot|TelegramBot|Twitterbot|facebookexternalhit|WhatsApp|Slackbot|LinkedInBot|SkypeUriPreview|redditbot|Mastodon|Pleroma|Misskey|Synapse|Iframely|kakaotalk-scrap)"
-	}
-	handle @linkbot {
-		reverse_proxy {$TUBEHAUS_SERVER:tubehaus:3010}
 	}
 
 	# the sign-up and sign-in pages, whatever TUBEHAUS_AUTH says: invite links (/signup#invite=...) need them (#643)
