@@ -15,6 +15,10 @@ Trên TV, điện thoại, PC và iPad. Chạy nó trên máy chủ của riêng
 
 Tài khoản giữ kênh đăng ký, lịch sử và danh sách phát của bạn trên tube.haus.
 
+### 🇻🇳 Bản chạy của tôi
+
+**[▶ Mở TubeHaus của tôi](https://tubehaus.tail309f49.ts.net)** — máy chủ tự host, chạy qua Tailscale Funnel (link cố định, HTTPS).
+
 [![Release](https://img.shields.io/github/v/release/biolend83/tubehaus)](https://github.com/biolend83/tubehaus/releases)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
 [![Check](https://github.com/biolend83/tubehaus/actions/workflows/check.yml/badge.svg)](https://github.com/biolend83/tubehaus/actions/workflows/check.yml)
