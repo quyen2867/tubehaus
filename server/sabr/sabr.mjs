@@ -21,18 +21,29 @@
 // The npm libraries (jsdom, bgutils-js, googlevideo: MIT) are bundled in vendor.mjs, so nothing is
 // downloaded when this runs (see build-vendor.mjs). yt-dlp's EJS solver (server/ejs, Unlicense) solves n.
 import { USER_AGENT, SabrStream, buildSabrFormat } from "./vendor-sabr.mjs";
+import { resumable } from "./resume.mjs";
 import vm from "node:vm";
+import { FROM, THREAD, fetch } from "./way.mjs";
 
-const PORT = +(Deno.env.get("HT_SABR_PORT") || 3033);
-const DIR = (Deno.env.get("HT_SABR_DIR") || "/tmp/tubehaus-sabr").replace(/\/+$/, "");
+// (THREAD: one worker's thread on a box, box.mjs. What differs from worker to worker comes with the thread, the rest from the environment)
+const PORT = THREAD ? 0 : +(Deno.env.get("HT_SABR_PORT") || 3033);      // (a thread: any that is free, box.mjs hears which)
+const DIR = (THREAD?.dir || Deno.env.get("HT_SABR_DIR") || "/tmp/tubehaus-sabr").replace(/\/+$/, "");
 const EJS = new URL("../ejs/", import.meta.url);
-const DISK_MAX = +(Deno.env.get("HT_SABR_DISK_MB") || 3000) * 1e6;
+let DISK_MAX = +(Deno.env.get("HT_SABR_DISK_MB") || 3000) * 1e6;
+if (THREAD) {
+  globalThis.onmessage = (e) => { if (e.data?.disk > 0) DISK_MAX = e.data.disk * 1e6; };   // its share of the box's (box.mjs)
+  setInterval(() => postMessage("alive"), 5e3);
+}
 const AHEAD = 24e6;                 // read at most this far past what a player has asked for (it may never want the rest)
 const NEAR = 6e6;                   // a byte this close ahead of where a fetch is will come from it: no new fetch
-const IDLE_MS = 20 * 60e3;          // a format not asked for in 20 minutes is deleted
+const OPEN_IDLE_MS = 20 * 60e3;     // a format not asked for in 20 minutes is deleted
+// HT_SABR_IDLE_SEC: sooner once no player has it open. A stream worker takes 2 minutes: its viewer has left (one who only
+// paused has that much in the player, and the rest is fetched again)
+const IDLE_MS = Math.min(OPEN_IDLE_MS, +(Deno.env.get("HT_SABR_IDLE_SEC") || 1200) * 1000);
 const SESSION_MS = 4 * 3600e3;      // the watch page's answer is used for 4 hours (YouTube gives 6)
+const SESSION_IDLE_MS = Math.min(3600e3, IDLE_MS * 3);   // and dropped after a while in which nobody asked for the video (a megabyte or more each)
 const UA = USER_AGENT;
-const log = (...a) => console.log("[sabr]", ...a);
+const log = (...a) => console.log("[sabr]", ...(THREAD ? [THREAD.tag] : []), ...a);
 await Deno.mkdir(DIR, { recursive: true });
 for await (const e of Deno.readDir(DIR)) await Deno.remove(DIR + "/" + e.name).catch(() => {});
 
@@ -46,11 +57,14 @@ let minter = null, minting = null;
 // The tokens belong to a video, not to an address. Without an answer from any of them: tried again at the next token.
 const REMOTE = (Deno.env.get("HT_SABR_MINTER") || "").split(",").map((s) => s.trim().replace(/\/+$/, "")).filter(Boolean);
 let remoteBad = "";      // the minter turned down last, as "<address> <its number>"
+// With several: first the one that has a token right now (now=1), so that one that just began, or hangs, keeps nobody waiting
 async function ask(path) {
   let err;
-  for (const u of REMOTE) try {
-    const r = await fetch(u + path(u), { signal: AbortSignal.timeout(60e3) });
+  for (const now of REMOTE.length > 1 ? [true, false] : [false]) for (const u of REMOTE) try {
+    const p = path(u);
+    const r = await fetch(u + p + (now ? (p.includes("?") ? "&" : "?") + "now=1" : ""), { signal: AbortSignal.timeout(now ? 8e3 : 60e3) });
     if (r.ok) return { u, j: await r.json() };
+    await r.body?.cancel();
     err = new Error("token helper " + r.status);
   } catch (e) { err = e; }
   throw err;
@@ -70,7 +84,8 @@ async function makeMinter() {
 }
 // A browser's BotGuard, when Chrome or Chromium is on the machine: the same steps in YouTube's own page.
 // Headless, with the browser's ordinary user agent ("HeadlessChrome" is refused).
-const CHROME = Deno.env.get("HT_SABR_CHROME") ?? ["/usr/bin/chromium", "/usr/bin/chromium-browser", "/snap/bin/chromium", "/usr/bin/google-chrome",
+// (one that borrows its tokens needs none, and Chrome wouldn't go out through the tunnel)
+const CHROME = REMOTE.length || FROM ? "" : Deno.env.get("HT_SABR_CHROME") ?? ["/usr/bin/chromium", "/usr/bin/chromium-browser", "/snap/bin/chromium", "/usr/bin/google-chrome",
   "C:/Program Files/Google/Chrome/Application/chrome.exe"].find((p) => { try { return Deno.statSync(p).isFile; } catch { return false; } });
 const CHROME_PID = DIR + "-chrome.pid";
 let chrome = null;   // {proc, ws, call}
@@ -139,7 +154,7 @@ async function browserMinter() {
   } catch (e) { try { c.ws.close(); } catch { /* closed */ } if (chrome === c) chrome = null; throw e; }
 }
 globalThis.addEventListener("unload", () => { try { chrome?.proc.kill("SIGKILL"); } catch { /* gone */ } });
-for (const s of ["SIGTERM", "SIGINT"]) try { Deno.addSignalListener(s, () => { try { chrome?.proc.kill("SIGKILL"); } catch { /* gone */ } Deno.exit(0); }); } catch { /* not on this system */ }
+for (const s of THREAD ? [] : ["SIGTERM", "SIGINT"]) try { Deno.addSignalListener(s, () => { try { chrome?.proc.kill("SIGKILL"); } catch { /* gone */ } Deno.exit(0); }); } catch { /* not on this system */ }
 
 async function getMinter() {
   // ready before anyone waits: made at start, and again in the background once most of its time is gone
@@ -164,17 +179,24 @@ function retire(m) { if (m?.m.close) setTimeout(m.m.close, 3 * 60e3); }
 //                   tokens; not: that one was turned down, so a new one, if it is older than a minute
 //  /mint?v=<id>     a token for the video
 //  /n?js=<path>&n=  an address's n solved with that player script: reading the script takes another 300 MB
+//  now=1            only when it is there at once; else 503, and it is made for the next one
 const SHARE = +(Deno.env.get("HT_SABR_SHARE") || 0);
-if (SHARE) Deno.serve({ hostname: "0.0.0.0", port: SHARE, onListen: () => log("tokens for other workers on port " + SHARE) }, async (req) => {
+function notNow(url) {
+  if (!url.searchParams.get("now") || (minter && Date.now() - minter.at < minter.ttl * 0.8)) return false;
+  getMinter().catch(() => {});
+  return true;
+}
+if (SHARE) Deno.serve({ hostname: Deno.env.get("HT_SABR_SHARE_HOST") || "0.0.0.0", port: SHARE, onListen: () => log("tokens for other workers on port " + SHARE) }, async (req) => {
   const url = new URL(req.url);
   try {
     if (url.pathname === "/minter") {
       if (minter && !minter.remote && String(minter.n) === url.searchParams.get("not") && Date.now() - minter.at > 60e3) turnedDown(minter);
+      if (notNow(url)) return new Response("not yet", { status: 503 });
       const m = await getMinter();
       return Response.json({ n: m.n, ttl: Math.max(60e3, m.at + m.ttl - Date.now()), good: m.good });
     }
-    if (url.pathname === "/mint" && /^[\w-]{11}$/.test(url.searchParams.get("v") || ""))
-      return Response.json({ tok: await (await getMinter()).m.mintAsWebsafeString(url.searchParams.get("v")) });
+    if (url.pathname === "/mint" && /^[\w-]{11}$/.test(url.searchParams.get("v") || "")) return notNow(url) ? new Response("not yet", { status: 503 }) :
+      Response.json({ tok: await (await getMinter()).m.mintAsWebsafeString(url.searchParams.get("v")) });
     if (url.pathname === "/n" && /^\/s\/player\/[\w.\/-]+\.js$/.test(url.searchParams.get("js") || "") && !url.searchParams.get("js").includes("..") && url.searchParams.get("n"))
       return Response.json({ n: await solveValue(url.searchParams.get("n"), url.searchParams.get("js")) });
     return new Response("not found", { status: 404 });
@@ -242,9 +264,12 @@ async function warmPlayer() {
     const sd = JSON.parse((html.match(/ytInitialPlayerResponse\s*=\s*(\{.+?\});(?:var|<\/script)/s) || [])[1] || "{}").streamingData || {};
     if (js && sd.serverAbrStreamingUrl && !players.has(js)) { await solveN(sd.serverAbrStreamingUrl, js); log("player ready", js.split("/")[3], Date.now() - t, "ms"); }
     const sts = +((html.match(/"STS":(\d+)/) || [])[1] || 0), ver = (html.match(/"INNERTUBE_CLIENT_VERSION":"([^"]+)"/) || [])[1];
-    if (js && sts && ver) fast = { js, sts, ver };
+    if (js && sts && ver) { fast = { js, sts, ver }; THREAD && postMessage({ fast, at: Date.now() }); }
   } catch (e) { log("player warm-up:", String(e?.message || e).slice(0, 120)); }
-  finally { setTimeout(warmPlayer, 3600e3); }
+  finally {
+    setTimeout(warmPlayer, 3600e3);
+    setTimeout(() => globalThis.gc?.(), 1000);      // reading a new player script leaves a few hundred MB
+  }
 }
 
 // ---------------------------------------------------------------- the watch page's answer
@@ -257,14 +282,15 @@ function pick(s, itag, xtags) {
   if (exact) return exact;
   const same = [...s.formats.values()].filter((x) => String(x.itag) === String(itag));
   const original = (x) => { try { return /original/.test(atob(decodeURIComponent(x.xtags).replace(/-/g, "+").replace(/_/g, "/"))); } catch { return false; } };
-  return same.find((x) => x.audioTrack?.audioIsDefault) || same.find((x) => !x.xtags || original(x)) || same[0];
+  const plain = same.filter((x) => !x.isDrc && !x.isVb), of = plain.length ? plain : same;   // not the steady volume or voice boost copy
+  return of.find((x) => x.audioTrack?.audioIsDefault) || of.find((x) => !x.xtags || original(x)) || of[0];
 }
 // As YouTube's own page does when it moves to a video: one player request (a few kB) instead of the watch page (over
 // 1 MB), with the player script, its signature timestamp and the client version from the hourly warm-up, and a token
 // for the video when a minter is ready. No visitor: one visitor for every video had the first SABR answer say "back
 // off 4.8 s" (2026-12-13); without one YouTube makes a new one each time, as for the watch page, and media comes at
 // once. Anything short of a playable answer: the watch page. HT_SABR_FAST=0: the watch page only.
-let fast = null;   // {js, sts, ver} from warmPlayer
+let fast = THREAD?.fast || null;   // {js, sts, ver} from warmPlayer (a thread's: what another one found within the hour)
 async function playerApi(vid, hl, gl) {
   const f = fast;
   if (!f || Deno.env.get("HT_SABR_FAST") === "0") return null;
@@ -292,7 +318,7 @@ const prepFailed = new Map();
 const FAILED_SESSION_MS = 120e3;
 async function prepare(vid, hl = "en", gl = "US", lookup = false, fresh = false) {
   const s = sessions.get(vid);
-  if (s && !(fresh && s.failed) && Date.now() - s.at < (s.failed ? FAILED_SESSION_MS : SESSION_MS)) return s;
+  if (s && !(fresh && s.failed) && Date.now() - s.at < (s.failed ? FAILED_SESSION_MS : SESSION_MS)) { s.used = Date.now(); return s; }
   if (preparing.has(vid)) return preparing.get(vid);
   // not for the server's own lookup: it asks once per video, and again at once after a new WARP address
   const bad = prepFailed.get(vid);
@@ -521,6 +547,7 @@ async function fetchFrom(t, n, back, run) {
     },
   });
   if (run.replaced || t.run !== run || t.dead) { stream.abort().catch(() => {}); return run; }   // taken over while it was being made
+  resumable(stream, (h, n) => log("format", t.vid, t.key, "cut off in piece", h.segmentNum, "- went on after", n, "of", h.segmentLengthBytes, "bytes"));
   run.stream = stream; run.startMs = startMs;
   // YouTube's first word on the token: 1 = taken; anything else = turned down (a new minter for the next fetch)
   stream.on("streamProtectionStatusUpdate", (p) => {
@@ -553,7 +580,7 @@ async function fetchFrom(t, n, back, run) {
   const mine = video ? videoStream : audioStream, other = video ? audioStream : videoStream;
   // the other kind is not asked for, but its stream is read so nothing waits on it
   (async () => { const r = other.getReader(); while (!(await r.read()).done); })().catch(() => {});
-  const fh = await Deno.open(t.path, { write: true, create: true });
+  let fh = null, fk = -1;      // the block file being written, and which one it is
   const rd = mine.getReader();
   let media = 0;
   try {
@@ -607,9 +634,14 @@ async function fetchFrom(t, n, back, run) {
           break;
         }
       }
-      await fh.seek(at, Deno.SeekMode.Start);
-      let w = 0;
-      while (w < b.length) w += await fh.write(b.subarray(w));
+      for (let w = 0; w < b.length;) {
+        const p = at + w, k = Math.floor(p / BLOCK), e = Math.min(b.length, (k + 1) * BLOCK - at);
+        if (fk !== k || !t.blocks.has(k)) { fh?.close(); fh = null; fh = await Deno.open(blockPath(t, k), { write: true, create: true }); fk = k; }
+        t.blocks.set(k, Date.now());
+        await fh.seek(p - k * BLOCK, Deno.SeekMode.Start);
+        while (w < e) w += await fh.write(b.subarray(w, e));
+      }
+      if (t.dead) break;
       if (onDisk(t, at) < at + b.length) barren = 0;
       addRange(t, at, at + b.length);
       if (!h.isInitializationSegment) run.head = at + b.length;
@@ -618,14 +650,31 @@ async function fetchFrom(t, n, back, run) {
       // caught up with bytes already on disk for a while: this fetch has nothing new to give
       if (!h.isInitializationSegment && onDisk(t, run.head) - run.head > NEAR) break;
     }
+  } catch (e) {
+    // no room on the disk, whoever filled it: these videos make do with less from now on
+    if (/no space|os error (28|112)\b/i.test(String(e?.message || e))) { DISK_MAX = Math.max(100e6, 0.7 * held()); log("disk full, keeping at most", Math.round(DISK_MAX / 1e6), "MB"); sweep().catch(() => {}); }
+    throw e;
   } finally {
-    fh.close();
+    fh?.close();
+    if (t.dead) clear(t);      // (a file made after the format was swept)
     stream.abort().catch(() => {});
     if (t.run === run) t.run = null;
     wake(t);
   }
   return run;
 }
+// A format is kept in files of 16 MB, so that what has been watched can go while the video plays on
+const BLOCK = 16e6;
+const blockPath = (t, k) => t.path + "." + k;
+const size = (t) => t.ranges.reduce((a, [x, y]) => a + y - x, 0);
+const held = () => { let a = 0; for (const t of tracks.values()) a += size(t); return a; };
+function dropBlock(t, k) {
+  const a = k * BLOCK, b = a + BLOCK;
+  t.ranges = t.ranges.flatMap(([x, y]) => [[x, Math.min(y, a)], [Math.max(x, b), y]].filter(([p, q]) => p < q));
+  t.blocks.delete(k);
+  return Deno.remove(blockPath(t, k)).catch(() => {});
+}
+function clear(t) { return Promise.all([...t.blocks.keys()].map((k) => dropBlock(t, k))); }
 const BARREN = 20;        // see fetchFrom: this many requests in a row that brought nothing new for the file: the fetch ends
 const GRACE_MS = 3e3;     // a fetch taken over may still finish the piece it is reading, for this long
 const PENDING_MS = 3e3;   // see fetchFrom: a pending token's stream that has gone quiet (its minute comes in a second or two)
@@ -645,7 +694,8 @@ function ensure(t, n, rq = 0) {
   if (Date.now() < t.retryAt) return;
   const r = t.run;
   // (a fetch started a little earlier than its byte is still on its way there while it catches up)
-  if (r && r.from <= n && n - Math.max(r.head, r.from) < NEAR) {
+  // (and past what it has written: a part that went to make room doesn't come again from a fetch further on)
+  if (r && r.from <= n && n >= r.head && n - r.head < NEAR) {
     // that fetch serves this request too: it reads on for the newer one
     if (rq > r.rq) { r.rq = rq; const w = t.wantWaiters; t.wantWaiters = []; for (const f of w) f(); }
     return;
@@ -691,8 +741,8 @@ function track(vid, f) {
   const key = fkey(f), id = vid + "|" + key;
   let t = tracks.get(id);
   if (t) { t.used = Date.now(); return t; }
-  t = { id, vid, key, f, length: +f.contentLength || 0, ranges: [], points: [], headEnd: 0, run: null, want: 0, wantWaiters: [], waiters: [],
-    fails: 0, retryAt: 0, failedAt: 0, wantRq: 0, done: false, failed: false, dead: false, used: Date.now(), path: `${DIR}/${vid}-${key.replace(/[^\w]/g, "_").slice(0, 60)}` };
+  t = { id, vid, key, f, length: +f.contentLength || 0, ranges: [], blocks: new Map(), points: [], headEnd: 0, run: null, want: 0, wantWaiters: [], waiters: [],
+    fails: 0, retryAt: 0, failedAt: 0, wantRq: 0, done: false, failed: false, dead: false, open: 0, used: Date.now(), path: `${DIR}/${vid}-${key.replace(/[^\w]/g, "_").slice(0, 60)}` };
   tracks.set(id, t);
   return t;
 }
@@ -722,12 +772,12 @@ async function until(t, n, rq = 0) {
 }
 async function sweep() {
   const now = Date.now();
-  const size = (t) => t.ranges.reduce((a, [x, y]) => a + y - x, 0);
-  let total = 0;
+  let total = held(), left = false;
   const all = [...tracks.values()].sort((a, b) => a.used - b.used);
-  for (const t of all) total += size(t);
   for (const t of all) {
-    if (t.waiters.length === 0 && (now - t.used > IDLE_MS || total > DISK_MAX)) {
+    // (too much on the disk: a format somebody is watching stays; see below)
+    if (t.waiters.length === 0 && (now - t.used > (watched(t) ? OPEN_IDLE_MS : IDLE_MS) || (total > DISK_MAX && now - t.used > 60e3))) {
+      left = true;
       total -= size(t);
       tracks.delete(t.id);
       t.dead = true;
@@ -735,12 +785,29 @@ async function sweep() {
       t.run = null;
       wake(t);
       want(t, Infinity);
-      await Deno.remove(t.path).catch(() => {});
+      await clear(t);
     }
   }
-  for (const [k, s] of sessions) if (now - s.at > SESSION_MS) sessions.delete(k);
+  // still too much: of the videos being watched, the parts looked at longest ago. Never the file's beginning (its index),
+  // nor from a little before where the player is to where the fetch is
+  if (total > DISK_MAX) {
+    const old = [];
+    for (const t of tracks.values()) {
+      const from = Math.floor(t.want / BLOCK) - 1, to = Math.floor(Math.max(t.want, t.run?.head || 0) / BLOCK) + 1;
+      for (const [k, at] of t.blocks) if (k > 0 && !(k >= from && k <= to) && now - at > 20e3) old.push([at, t, k]);
+    }
+    for (const [, t, k] of old.sort((a, b) => a[0] - b[0])) {
+      if (total <= DISK_MAX) break;
+      const before = size(t);
+      await dropBlock(t, k);
+      total -= before - size(t);
+    }
+  }
+  const playing = new Set([...tracks.values(), ...lives.values()].map((t) => t.vid));
+  for (const [k, s] of sessions) if (now - s.at > SESSION_MS || (!playing.has(k) && now - (s.used || s.at) > SESSION_IDLE_MS)) { sessions.delete(k); left = true; }
+  if (left && !tracks.size && !lives.size) globalThis.gc?.();      // the last viewer has gone: the memory goes back now (--expose-gc)
 }
-setInterval(() => sweep().catch(() => {}), 60e3);
+setInterval(() => sweep().catch(() => {}), Math.min(60e3, IDLE_MS / 4));
 
 // a caption file whose address wants a token (exp=xpe): with one bound to the video, as the web player sends it.
 // An empty answer means YouTube turned the token down: again with a new minter.
@@ -761,8 +828,8 @@ async function caption(u, vid) {
   return new Response("captions turned down", { status: 502 });
 }
 
-// a range of a format, fetched where it is missing
-async function serveTrack(req, url) {
+// which format is asked for and which of its bytes: { t, mime, m (a range was named), start, end, length }, or the answer that says no
+async function asks(req, url) {
   const vid = url.searchParams.get("v") || "", itag = url.searchParams.get("itag") || "", xtags = url.searchParams.get("xtags") || "";
   if (!/^[\w-]{11}$/.test(vid) || !/^\d+$/.test(itag)) return new Response("bad request", { status: 400 });
   const s = await prepare(vid);
@@ -775,29 +842,79 @@ async function serveTrack(req, url) {
   let end = m && m[2] ? +m[2] : (length ? length - 1 : Infinity);
   if (length && end >= length) end = length - 1;
   if (length && start >= length) return new Response(null, { status: 416, headers: { "Content-Range": `bytes */${length}` } });
-  const mime = (f.mimeType || "application/octet-stream").split(";")[0];
-  let pos = start, fh = null;
+  return { t, m, start, end, length, mime: (f.mimeType || "application/octet-stream").split(";")[0] };
+}
+
+// The same for the server on this machine, which sends the bytes to the player itself, straight from the file: they never
+// pass through here. /where?...&at=<byte>&r=<reader>&rq=<from the first answer> waits until that byte is on disk and
+// says where; the next question says how far the player has come. /left?r=<reader>: it has gone.
+const PART = 2e6;               // at most this much between two questions, so that the fetch hears where the player is
+const READER_MS = 10 * 60e3;    // one not heard of for this long (a player that paused, or gone without a word) no longer holds the format
+const readers = new Map();      // reader -> { t, at }
+async function where(req, url) {
+  const id = url.searchParams.get("r") || "";
+  if (!/^\w{1,40}$/.test(id)) return new Response("bad request", { status: 400 });
+  const a = await asks(req, url);
+  if (a instanceof Response) return a;
+  const { t, end } = a, pos = +(url.searchParams.get("at") || a.start), rq = +(url.searchParams.get("rq") || 0) || ++reqSeq;
+  if (!(pos >= a.start && pos <= end)) return new Response("bad request", { status: 400 });
+  readers.set(id, { t, at: Date.now() });
+  t.used = Date.now();
+  // (the file wasn't there although it should be: that part is fetched again)
+  if (url.searchParams.get("lost") && t.blocks.has(Math.floor(pos / BLOCK))) await dropBlock(t, Math.floor(pos / BLOCK));
+  want(t, pos, rq);
+  try { await until(t, pos, rq); } catch (e) { return new Response(String(e.message), { status: 502 }); }
+  const k = Math.floor(pos / BLOCK);
+  t.used = Date.now();
+  if (t.blocks.has(k)) t.blocks.set(k, t.used);
+  return Response.json({ path: blockPath(t, k), off: pos - k * BLOCK, n: Math.min(end + 1, onDisk(t, pos), (k + 1) * BLOCK, pos + PART) - pos,
+    rq, start: a.start, end: end === Infinity ? null : end, length: a.length, type: a.mime, ranged: !!a.m });
+}
+const watched = (t) => { if (t.open > 0) return true; for (const r of readers.values()) if (r.t === t) return true; return false; };
+setInterval(() => { for (const [id, r] of readers) if (r.t.dead || Date.now() - r.at > READER_MS) readers.delete(id); }, 30e3);
+
+// a range of a format, fetched where it is missing
+async function serveTrack(req, url) {
+  const a = await asks(req, url);
+  if (a instanceof Response) return a;
+  const { t, m, start, end, length, mime } = a;
+  let pos = start, fh = null, fk = -1;
   const rq = ++reqSeq;
   want(t, start, rq);
   try { await until(t, start, rq); } catch (e) { return new Response(String(e.message), { status: 502 }); }
+  let open = true;
+  t.open++;
+  const shut = () => { if (open) { open = false; t.open--; try { fh?.close(); } catch { /* closed */ } fh = null; } };
   const body = new ReadableStream({
     async pull(c) {
       try {
-        if (pos > end) { c.close(); fh?.close(); return; }
-        t.used = Date.now();
-        want(t, pos, rq);
-        await until(t, pos, rq);
-        fh ??= await Deno.open(t.path, { read: true });
-        const n = Math.min(end + 1, onDisk(t, pos)) - pos;
-        const buf = new Uint8Array(Math.min(n, 256 * 1024));
-        await fh.seek(pos, Deno.SeekMode.Start);
-        const got = await fh.read(buf);
-        if (!got) return;
-        pos += got;
-        c.enqueue(buf.subarray(0, got));
-      } catch (e) { fh?.close(); c.error(e); }
+        if (pos > end) { c.close(); shut(); return; }
+        for (let tries = 0; ; tries++) {
+          t.used = Date.now();
+          want(t, pos, rq);
+          await until(t, pos, rq);
+          const k = Math.floor(pos / BLOCK);
+          if (t.blocks.has(k)) t.blocks.set(k, Date.now());
+          let got = 0;
+          try {
+            if (fk !== k) { fh?.close(); fh = null; fk = -1; fh = await Deno.open(blockPath(t, k), { read: true }); fk = k; }
+            if (!open) { fh.close(); fh = null; return; }      // the player left just now
+            const n = Math.min(end + 1, onDisk(t, pos), (k + 1) * BLOCK) - pos;
+            if (n > 0) {
+              const buf = new Uint8Array(Math.min(n, 256 * 1024));
+              await fh.seek(pos - k * BLOCK, Deno.SeekMode.Start);
+              got = await fh.read(buf) || 0;
+              if (got) { pos += got; c.enqueue(buf.subarray(0, got)); return; }
+            }
+          } catch (e) { if (!open) return; if (tries >= 3) throw e; }
+          // the file went away under it: that part is fetched again (a pull that brings nothing is never asked again)
+          if (tries >= 3) throw new Error("nothing at " + pos);
+          fh?.close(); fh = null; fk = -1;
+          if (t.blocks.has(k)) await dropBlock(t, k);
+        }
+      } catch (e) { shut(); c.error(e); }
     },
-    cancel() { fh?.close(); },
+    cancel() { shut(); },
   });
   const h = { "Content-Type": mime, "Accept-Ranges": "bytes", "Cache-Control": "private, max-age=3600" };
   if (length) {
@@ -903,7 +1020,7 @@ async function liveRun(L) {
       poToken: await m.m.mintAsWebsafeString(L.vid),
       callbacks: { onMintPoToken: async () => (await getMinter()).m.mint(L.vid), onReloadPlayerResponse: () => reloaded(L.vid) },
       fetchFunction: async (u, o = {}) => {
-        // at the live edge the library asks again at once: at most one request a second
+        // straight on after an answer with a new piece, as YouTube's own player (it holds the next one back until it is made); else at most one request a second
         const gap = 1000 - (Date.now() - L.last);
         if (gap > 0) await new Promise((r) => setTimeout(r, gap));
         L.last = Date.now();
@@ -926,6 +1043,7 @@ async function liveRun(L) {
     sb.finalizeSegment = (id) => {
       const p = sb.pendingSegments.get(id);
       cur = p ? { ...p.mediaHeader, num: p.segmentNumber, ms: p.durationMs, start: p.startTimeMs, type: p.type } : null;
+      if (p?.segmentNumber > 0) L.last = 0;   // a new piece: no pause before the next request (fetchFunction)
       try { return fin(id); } finally { cur = null; }
     };
     for (const kind of ["video", "audio"]) {
@@ -1030,9 +1148,15 @@ async function serveLive(url) {
 }
 setInterval(() => { for (const [k, L] of lives) if (!L.running && Date.now() - L.used > 5 * LIVE_IDLE_MS) lives.delete(k); }, 60e3);
 
-Deno.serve({ hostname: "127.0.0.1", port: PORT, onListen: () => { log("listening on 127.0.0.1:" + PORT); setTimeout(() => getMinter().catch((e) => log("token minter:", String(e?.message || e))), 2000); setTimeout(warmPlayer, 4000); } }, async (req) => {
+// a thread whose viewers have left ends, and everything it held goes with it: the next viewer gets a new one in a moment
+let asked = Date.now();
+if (THREAD) setInterval(() => { if (!tracks.size && !lives.size && !preparing.size && Date.now() - asked > IDLE_MS) postMessage("left"); }, 5e3);
+
+Deno.serve({ hostname: "127.0.0.1", port: PORT, onListen: ({ port }) => { log("listening on 127.0.0.1:" + port); setTimeout(() => getMinter().catch((e) => log("token minter:", String(e?.message || e))), THREAD ? 0 : 2000); setTimeout(warmPlayer, fast ? 3600e3 : 4000); if (THREAD) postMessage({ up: port }); } }, async (req) => {
   const url = new URL(req.url);
+  if (url.pathname !== "/health") asked = Date.now();
   try {
+    if (url.pathname === "/health" && SHARE && !minter) getMinter().catch(() => {});      // (box.py looks whether there is a token)
     if (url.pathname === "/health") return Response.json({ ok: true, tracks: tracks.size, sessions: sessions.size, minter: !!minter, good: !!minter?.good });
     if (url.pathname === "/prepare") {
       const vid = url.searchParams.get("v") || "";
@@ -1042,6 +1166,8 @@ Deno.serve({ hostname: "127.0.0.1", port: PORT, onListen: () => { log("listening
       return Response.json(await answer(vid, s));
     }
     if (url.pathname === "/track") return await serveTrack(req, url);
+    if (url.pathname === "/where") return await where(req, url);
+    if (url.pathname === "/left") { readers.delete(url.searchParams.get("r") || ""); return new Response("bye"); }
     if (url.pathname.startsWith("/live/")) return await serveLive(url);
     if (url.pathname === "/caption") return await caption(url.searchParams.get("u") || "", url.searchParams.get("v") || "");
     return new Response("not found", { status: 404 });

@@ -1,6 +1,7 @@
 """A video: streams, details, related videos, and the SABR helper."""
 import json
 import os
+import random
 import re
 import threading
 import time
@@ -8,11 +9,11 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from ..core.base import SABR, SABR_PORT, SERVER_DIR, STATE, WARP_ROTATE, YT, YT_PROXY, env
+from ..core.base import SABR, SABR_PORT, SERVER_DIR, STATE, WARP_ROTATE, YT, YT_FROM, YT_PROXY, YT_WAY, env
 from ..streams.video_cache import vid_cache, vid_lk
 from ..streams.hls import _qarg, hls_cache, hls_lk
 from ..core.logs_caches import log
-from ..core.warp import rot_hist, warp_rotate, yt_blocked
+from ..core.warp import rot_hist, settled, warp_rotate, yt_blocked
 from ..recommend.topics import BROWSER_UA
 from .client import ENG_PLAYERS, EngError, eng_reroll, it_call, yt_region
 
@@ -108,23 +109,80 @@ def _eng_player(vid, tries):
     return first or {}, None
 
 
+def address_refused():
+    """does YouTube refuse this server's address? For a box's worker also when it answers, but its video servers
+    don't give the video itself (some WARP ranges)"""
+    client, cid, ua = ENG_PLAYERS[0]
+    try:
+        d = it_call("player", {"videoId": "jNQXAC9IVRw", "contentCheckOk": True, "racyCheckOk": True},
+                    client, cid, ua, timeout=20)
+        if yt_blocked(d):
+            return True
+        if YT_FROM:
+            urls = [f["url"] for f in (d.get("streamingData") or {}).get("adaptiveFormats") or [] if f.get("url")]
+            if not urls:
+                return True
+            with yt_open(urls[-1], {"User-Agent": ua, "Range": "bytes=0-65535"}, 20) as r:
+                return not r.read()
+    except EngError as e:
+        return e.refused
+    except urllib.error.HTTPError as e:
+        return e.code == 403
+    except OSError:
+        return bool(YT_FROM)
+    return False
+
+
+def yt_open(url, headers, timeout):
+    return YT.open(urllib.request.Request(url, headers=headers), timeout=timeout)
+
+
 def warp_settle(tries=6):
     """at the start: an address YouTube refuses (some WARP ranges get 403 for every video) is changed before a viewer
-    meets it"""
-    if not (WARP_ROTATE and YT_PROXY):
+    meets it. A box's worker that has none that works says so (warp_missing) and looks again later, and later each
+    time, with one new address for each look: fifteen workers that each took six in a row (2026-12-30: ninety in twelve
+    seconds, from one machine) were refused all the more. Not all of them at the same moment either"""
+    if not (WARP_ROTATE and YT_WAY):
         return
-    client, cid, ua = ENG_PLAYERS[0]
-    for _ in range(tries):
-        try:
-            bad = yt_blocked(it_call("player", {"videoId": "jNQXAC9IVRw", "contentCheckOk": True, "racyCheckOk": True},
-                                     client, cid, ua, timeout=20))
-        except EngError as e:
-            bad = e.refused
-        if not bad:
-            break
-        if not warp_rotate("refused at the start", time.time(), gap=0):
-            break
-    del rot_hist[:]                  # these don't count against the ones a viewer's video may need
+    wait = 60
+    if YT_FROM:
+        tries = 1
+    while True:
+        while YT_FROM and not os.path.exists(YT_FROM):       # its tunnel isn't up yet
+            time.sleep(1)
+        bad = True
+        for _ in range(tries):
+            bad = address_refused()
+            if not bad or not warp_rotate("refused at the start", time.time(), gap=0):
+                break
+        if not bad or not YT_FROM:
+            if not YT_FROM:
+                del rot_hist[:]      # these don't count against the ones a viewer's video may need
+            settled["ok"] = True
+            return
+        settled["ok"] = False
+        time.sleep(wait * random.uniform(0.7, 1.5))
+        wait = min(1800, wait * 2)
+
+
+_doubt = {"at": 0.0, "lk": threading.Lock()}
+
+
+def warp_doubt():
+    """a video didn't come: is it the address? A box's worker looks (at most every 5 min) and says so if it is"""
+    if not (YT_FROM and WARP_ROTATE and settled["ok"]):
+        return
+    with _doubt["lk"]:
+        if time.time() - _doubt["at"] < 300:
+            return
+        _doubt["at"] = time.time()
+
+    def look():
+        if address_refused():
+            settled["ok"] = False
+            log("warp", "no video comes over this address: no viewers until one does", every=0)
+            warp_settle()
+    threading.Thread(target=look, name="warp-doubt", daemon=True).start()
 
 
 # ---- SABR: what YouTube's own web player gets ----
@@ -132,6 +190,8 @@ def warp_settle(tries=6):
 # reads the watch page, makes a web proof-of-origin token (BotGuard in JSDOM, no account) and speaks SABR;
 # each format is then a file on this server, /companion/sabr?v=&itag=, with byte ranges like any other.
 SABR_DIR = os.path.join(SERVER_DIR, "sabr")
+SABR_BOX_WAIT = 12
+SABR_BOX = env("HT_SABR_BOX", "")      # server/box.py: where this worker asks for its thread of the shared helper
 _sabr = {"proc": None, "ok": False, "fails": 0}
 
 
@@ -147,6 +207,18 @@ def sabr_loop():
     """keeps the SABR helper running (deno with the npm packages it names, cached under STATE/deno)"""
     import subprocess
     rt = _deno()
+    misses = 0
+    if SABR != "0" and SABR_BOX:     # one deno for every worker of this machine, looked after by server/box.py
+        while True:
+            try:
+                with urllib.request.urlopen(SABR_BOX.split("/start")[0] + "/health", timeout=10):
+                    _sabr["ok"] = True
+            except Exception:
+                misses += 1
+                _sabr["ok"] = _sabr["ok"] and misses < 3     # (it may just be beginning again: sabr_get waits for it)
+            else:
+                misses = 0
+            time.sleep(30 if _sabr["ok"] and not misses else 2)
     if SABR == "0" or not rt:
         log("sabr", "off" if SABR == "0" else "no deno: SABR off", every=0)
         return
@@ -155,8 +227,21 @@ def sabr_loop():
     if YT_PROXY:
         px = YT_PROXY if "://" in YT_PROXY else "http://" + YT_PROXY
         e.update(HTTPS_PROXY=px, HTTP_PROXY=px, NO_PROXY=",".join(["127.0.0.1", "localhost"] + re.findall(r"//([^:/,]+)", env("HT_SABR_MINTER", ""))))
+    from ..core.workers import WORKER_ID
+    if WORKER_ID:                    # a viewer who has left leaves nothing behind for long
+        e.setdefault("HT_SABR_IDLE_SEC", "120")
+    # glibc gives what is freed back to the system, not only to the next video
+    e.setdefault("MALLOC_ARENA_MAX", "2")
+    e.setdefault("MALLOC_TRIM_THRESHOLD_", "131072")
     # one that borrows its tokens has no heavy JavaScript: 70 MB instead of 220
-    small = ["--v8-flags=--optimize-for-size,--max-semi-space-size=2"] if env("HT_SABR_MINTER", "") else []
+    small = ["--v8-flags=--expose-gc" + (",--optimize-for-size,--max-semi-space-size=2" if env("HT_SABR_MINTER", "") else "")]
+    # deno reads every script once and notes in DENO_DIR what it found, also in the 9 MB library that only a token maker
+    # loads. The helper doing that itself held 150 MB more for as long as it ran: a deno that ends does it first
+    try:
+        subprocess.run([rt, "cache", "--quiet", "--no-lock"] + [os.path.join(SABR_DIR, f) for f in ("sabr.mjs", "bgproc.mjs")],
+                       env=e, timeout=300, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception as ex:
+        log("sabr", "deno cache FAIL " + repr(ex)[:120], every=0)
     while True:
         t0 = time.time()
         try:
@@ -184,9 +269,27 @@ def sabr_live_first(vid):
     return SABR != "0" and env("HT_SABR_LIVE", "") == "first"
 
 
+def sabr_port():
+    """where the helper listens. On a box: this worker's thread there, begun now unless it runs already; it says on which port"""
+    if not SABR_BOX:
+        return SABR_PORT
+    with urllib.request.urlopen(SABR_BOX, timeout=50) as r:
+        return int(r.read())
+
+
 def sabr_get(path, rng=None, timeout=60):
     h = {"Range": rng} if rng else {}
-    return urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:%d%s" % (SABR_PORT, path), headers=h), timeout=timeout)
+    until = time.time() + (SABR_BOX_WAIT if SABR_BOX else 0)
+    while True:
+        try:
+            return urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:%d%s" % (sabr_port(), path), headers=h), timeout=timeout)
+        except urllib.error.HTTPError:
+            raise
+        except OSError as ex:
+            # nobody there: the thread was just ending because nobody had watched, or its deno begins again (a few seconds)
+            if time.time() > until or not isinstance(getattr(ex, "reason", ex), ConnectionError):
+                raise
+            time.sleep(0.3)
 
 
 def warp_sorry():

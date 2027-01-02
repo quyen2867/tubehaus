@@ -529,7 +529,7 @@ var stdin_default = {
   "좋아요": "Mag ich",
   "좋아요 표시한 동영상": "Videos mit „Mag ich“",
   "지금 뜨는 실시간": "jetzt live",
-  "지금 재생": "Läuft gerade",
+  "지금 재생": "Jetzt abspielen",
   "지난 1시간": "Letzte Stunde",
   "지우기": "Löschen",
   "짧은 메뉴": "Kurzmenü",
@@ -931,6 +931,7 @@ var stdin_default = {
   "빼기": "Entfernen",
   "{0} 님의 공유 재생목록": "Geteilt von {0}",
   '{0} 님이 "{1}" 재생목록에 초대했어요': "{0} hat dich zur Playlist „{1}“ eingeladen",
+  '{0} 님이 "{1}" 재생목록에 추가했어요: {2}': "{0} hat zur Playlist „{1}“ hinzugefügt: {2}",
   "수락": "Annehmen",
   "거절": "Ablehnen",
   "화면에 맞는 화질까지만": "Höchstens, was der Bildschirm zeigt",
@@ -974,7 +975,8 @@ var stdin_default = {
   "설명이 없어요": "Keine Beschreibung",
   "서버에 연결할 수 없어요. 네트워크를 확인하고 다시 시도하세요": "Der Server ist nicht erreichbar. Prüfe das Netzwerk und versuche es erneut",
   "모두 읽음으로 표시": "Alle als gelesen markieren",
-  "동영상에서 확인을 길게 누르면 메뉴가 열려요": "OK auf einem Video gedrückt halten öffnet sein Menü"
+  "동영상에서 확인을 길게 누르면 메뉴가 열려요": "OK auf einem Video gedrückt halten öffnet sein Menü",
+  "동영상이 작은 화면으로 계속 재생돼요. 줄의 오른쪽 끝에서 오른쪽을 누르면 그리로 가요": "Das Video läuft klein weiter. Um hinzukommen, drücke am Ende einer Reihe noch einmal nach rechts"
 };
 export {
   stdin_default as default

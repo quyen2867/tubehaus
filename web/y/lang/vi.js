@@ -530,7 +530,7 @@ export default {
  "좋아요": "Thích",
  "좋아요 표시한 동영상": "Video đã thích",
  "지금 뜨는 실시간": "đang trực tiếp",
- "지금 재생": "Đang phát",
+ "지금 재생": "Phát ngay",
  "지난 1시간": "1 giờ qua",
  "지우기": "Xóa",
  "짧은 메뉴": "Menu ngắn",
@@ -932,6 +932,7 @@ export default {
  "빼기": "Xóa khỏi danh sách",
  "{0} 님의 공유 재생목록": "{0} chia sẻ",
  "{0} 님이 \"{1}\" 재생목록에 초대했어요": "{0} đã mời bạn vào danh sách phát \"{1}\"",
+ "{0} 님이 \"{1}\" 재생목록에 추가했어요: {2}": "{0} đã thêm vào danh sách phát \"{1}\": {2}",
  "수락": "Chấp nhận",
  "거절": "Từ chối",
  "화면에 맞는 화질까지만": "Không vượt quá màn hình",
@@ -977,4 +978,5 @@ export default {
  "서버에 연결할 수 없어요. 네트워크를 확인하고 다시 시도하세요": "Không kết nối được với máy chủ. Hãy kiểm tra mạng rồi thử lại",
  "모두 읽음으로 표시": "Đánh dấu tất cả đã đọc",
  "동영상에서 확인을 길게 누르면 메뉴가 열려요": "Giữ OK trên một video để mở menu của nó",
+ "동영상이 작은 화면으로 계속 재생돼요. 줄의 오른쪽 끝에서 오른쪽을 누르면 그리로 가요": "Video tiếp tục phát ở cửa sổ nhỏ. Nhấn phải ở cuối bên phải của hàng để đến đó",
 };

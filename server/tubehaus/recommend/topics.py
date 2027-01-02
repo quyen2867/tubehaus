@@ -9,7 +9,7 @@ from ..core.logs_caches import log
 # ---------- YouTube's topic pages: Music, Live, News, Sports, Learning, Gaming, Fashion & beauty ----------
 # The pages YouTube's own app opens from its top tabs and from "Explore". Each is a channel of YouTube's
 # whose first tab is a few titled shelves ("Live now", "This week's best", ...). Read straight from
-# YouTube's browse API (through YT_PROXY like every other YouTube request), then the same shapes as
+# YouTube's browse API (the way of every other YouTube request), then the same shapes as
 # Invidious' API, so the web page draws them with its usual cards. What they hold depends on the
 # region: some are empty in some countries (News in Korea), and the web page falls back to a search.
 TOPICS = {
@@ -186,7 +186,9 @@ def topic_item(kind, v, lists=False):
             vid = ent.rsplit("-", 1)[-1] if isinstance(ent, str) else ""
         if not re.fullmatch(r"[\w-]{11}", vid or ""):
             return None
-        return _video(vid, _txt(_dig(v, "overlayMetadata", "primaryText")), views_text=_txt(_dig(v, "overlayMetadata", "secondRow", "metadataParts", 0, "text")) or _txt(_dig(v, "overlayMetadata", "secondaryText")), short=True)
+        # (in search the age stands in the same text: "2.7M views · 1 day ago")
+        views, _, ago = (_txt(_dig(v, "overlayMetadata", "secondRow", "metadataParts", 0, "text")) or _txt(_dig(v, "overlayMetadata", "secondaryText"))).partition(" · ")
+        return _video(vid, _txt(_dig(v, "overlayMetadata", "primaryText")), views_text=views, published_text=ago, short=True)
     if kind == "reelItemRenderer":
         vid = v.get("videoId")
         if not isinstance(vid, str) or not re.fullmatch(r"[\w-]{11}", vid):

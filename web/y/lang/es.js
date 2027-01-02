@@ -530,7 +530,7 @@ export default {
  "좋아요": "Me gusta",
  "좋아요 표시한 동영상": "Vídeos que me gustan",
  "지금 뜨는 실시간": "en directo ahora",
- "지금 재생": "Reproduciendo",
+ "지금 재생": "Reproducir ahora",
  "지난 1시간": "Última hora",
  "지우기": "Borrar",
  "짧은 메뉴": "Menú corto",
@@ -932,6 +932,7 @@ export default {
  "빼기": "Quitar",
  "{0} 님의 공유 재생목록": "Compartida por {0}",
  "{0} 님이 \"{1}\" 재생목록에 초대했어요": "{0} te ha invitado a la lista «{1}»",
+ "{0} 님이 \"{1}\" 재생목록에 추가했어요: {2}": "{0} ha añadido a la lista «{1}»: {2}",
  "수락": "Aceptar",
  "거절": "Rechazar",
  "화면에 맞는 화질까지만": "Solo la calidad que muestra la pantalla",
@@ -977,4 +978,5 @@ export default {
  "서버에 연결할 수 없어요. 네트워크를 확인하고 다시 시도하세요": "No se puede conectar con el servidor. Comprueba la red e inténtalo de nuevo",
  "모두 읽음으로 표시": "Marcar todo como leído",
  "동영상에서 확인을 길게 누르면 메뉴가 열려요": "Mantén pulsado OK sobre un vídeo para abrir su menú",
+ "동영상이 작은 화면으로 계속 재생돼요. 줄의 오른쪽 끝에서 오른쪽을 누르면 그리로 가요": "El vídeo sigue en pequeño. Pulsa derecha al final de una fila para ir a él",
 };

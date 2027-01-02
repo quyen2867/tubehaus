@@ -1,4 +1,4 @@
-import { $, esc, icon, api, local, toast, el } from "./util.js";
+import { $, esc, icon, api, local, toast, el, GUEST } from "./util.js";
 import { player, navigate, popup, mi } from "./core.js";
 import { watchState as W } from "./watch.js";
 import { $t } from "./i18n.js";
@@ -182,15 +182,15 @@ async function poll() {
       P.members = d.members;
       P.chat = d.chat;
       P.lead = !!d.lead;
-      if (d.queue && d.queue.from !== P.me) P.queue = d.queue;
+      if (d.queue && !d.queue.mine) P.queue = d.queue;
       for (const x of d.reacts || []) if (x.at > P.reactAt) {
         P.reactAt = x.at;
-        if (x.from !== P.me) float(x.e);
+        if (!x.mine) float(x.e);
       }
       if (moved) {
         P.state = d.state;
         P.roomState = d.state;
-        if (d.state.from !== P.me) (music() ? hear : apply)(d.state);
+        if (!d.state.mine) (music() ? hear : apply)(d.state);
       }
       if (music()) {
         catchUp();
@@ -232,7 +232,7 @@ function apply(st, first = false) {
   if (!first && st.by) toast($t("{0}님이 {1}", st.by, st.playing ? $t("재생했어요") : $t("멈췄어요")), null, null, 1800);
 }
 function send() {
-  if (!P.code || music() || Date.now() - P.applying < 1200 || Date.now() < (P.quiet || 0) || !W.id) return;
+  if (GUEST || !P.code || music() || Date.now() - P.applying < 1200 || Date.now() < (P.quiet || 0) || !W.id) return;
   const v = player.video, st = P.state;
   if (st && st.v === W.id && st.playing === !v.paused && Math.abs((v.currentTime || 0) - (st.t + (st.playing ? Math.max(0, now() - st.at) : 0))) < 1.5) return;
   const { code, me } = P;
@@ -253,7 +253,11 @@ function bind() {
     clearTimeout(timer);
     timer = setTimeout(send, 250);
   };
-  v.addEventListener("play", soon);
+  v.addEventListener("play", () => {
+    var _a;
+    if (!GUEST) soon();
+    else if (P.code && !music() && ((_a = P.state) == null ? void 0 : _a.playing) && P.state.v === W.id && Date.now() - P.applying > 1200) apply(P.state, true);
+  });
   v.addEventListener("pause", soon);
   v.addEventListener("seeked", soon);
 }
@@ -324,12 +328,16 @@ function tellNow() {
 function say(t, playing) {
   clearTimeout(tellT);
   P.touched = false;
+  if (GUEST) {
+    P.starting = "";
+    return;
+  }
   const { code, me } = P;
   const { i, queue } = T.songs(), sig = T.sig();
   const pendingQueue = P.queue;
   const body = { code, me, v: T.id(), t, playing, i };
   if (sig !== P.sig) body.queue = queue;
-  const nextState = { v: body.v, t: body.t, playing, i, at: now(), from: me };
+  const nextState = { v: body.v, t: body.t, playing, i, at: now(), mine: true };
   P.sig = sig;
   P.state = nextState;
   api("/api/p/yt/party/update", { method: "POST", body, quiet: true }).then(() => {
@@ -429,7 +437,7 @@ function bindMusic() {
   on("playing", () => {
     const starting = P.starting === T.id();
     P.starting = "";
-    if (starting && (!inStep() || P.state.from === P.me || T.sig() !== P.sig)) {
+    if (starting && (!inStep() || P.state.mine || T.sig() !== P.sig)) {
       tellNow();
       return;
     }

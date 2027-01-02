@@ -529,7 +529,7 @@ var stdin_default = {
   "좋아요": "Suka",
   "좋아요 표시한 동영상": "Video yang disukai",
   "지금 뜨는 실시간": "langsung sekarang",
-  "지금 재생": "Sedang diputar",
+  "지금 재생": "Putar sekarang",
   "지난 1시간": "Satu jam terakhir",
   "지우기": "Hapus",
   "짧은 메뉴": "Menu singkat",
@@ -931,6 +931,7 @@ var stdin_default = {
   "빼기": "Keluarkan",
   "{0} 님의 공유 재생목록": "Dibagikan oleh {0}",
   '{0} 님이 "{1}" 재생목록에 초대했어요': '{0} mengundang Anda ke playlist "{1}"',
+  '{0} 님이 "{1}" 재생목록에 추가했어요: {2}': '{0} menambahkan ke playlist "{1}": {2}',
   "수락": "Terima",
   "거절": "Tolak",
   "화면에 맞는 화질까지만": "Tidak melebihi kemampuan layar",
@@ -974,7 +975,8 @@ var stdin_default = {
   "설명이 없어요": "Tidak ada deskripsi",
   "서버에 연결할 수 없어요. 네트워크를 확인하고 다시 시도하세요": "Server tidak dapat dihubungi. Periksa jaringan lalu coba lagi",
   "모두 읽음으로 표시": "Tandai semua sudah dibaca",
-  "동영상에서 확인을 길게 누르면 메뉴가 열려요": "Tahan OK pada video untuk membuka menunya"
+  "동영상에서 확인을 길게 누르면 메뉴가 열려요": "Tahan OK pada video untuk membuka menunya",
+  "동영상이 작은 화면으로 계속 재생돼요. 줄의 오른쪽 끝에서 오른쪽을 누르면 그리로 가요": "Video terus diputar dalam ukuran kecil. Tekan kanan di ujung kanan baris untuk ke sana"
 };
 export {
   stdin_default as default

@@ -529,7 +529,7 @@ var stdin_default = {
   "좋아요": "Beğen",
   "좋아요 표시한 동영상": "Beğenilen videolar",
   "지금 뜨는 실시간": "şu an canlı",
-  "지금 재생": "Şimdi oynatılıyor",
+  "지금 재생": "Şimdi oynat",
   "지난 1시간": "Son saat",
   "지우기": "Temizle",
   "짧은 메뉴": "Kısa menü",
@@ -931,6 +931,7 @@ var stdin_default = {
   "빼기": "Çıkar",
   "{0} 님의 공유 재생목록": "Paylaşan: {0}",
   '{0} 님이 "{1}" 재생목록에 초대했어요': '{0} sizi "{1}" oynatma listesine davet etti',
+  '{0} 님이 "{1}" 재생목록에 추가했어요: {2}': '{0}, "{1}" oynatma listesine ekledi: {2}',
   "수락": "Kabul et",
   "거절": "Reddet",
   "화면에 맞는 화질까지만": "Ekranın gösterdiğinden fazlası yok",
@@ -974,7 +975,8 @@ var stdin_default = {
   "설명이 없어요": "Açıklama yok",
   "서버에 연결할 수 없어요. 네트워크를 확인하고 다시 시도하세요": "Sunucuya ulaşılamıyor. Ağı kontrol edip yeniden deneyin",
   "모두 읽음으로 표시": "Tümünü okundu olarak işaretle",
-  "동영상에서 확인을 길게 누르면 메뉴가 열려요": "Menüsünü açmak için bir videoda OK'i basılı tutun"
+  "동영상에서 확인을 길게 누르면 메뉴가 열려요": "Menüsünü açmak için bir videoda OK'i basılı tutun",
+  "동영상이 작은 화면으로 계속 재생돼요. 줄의 오른쪽 끝에서 오른쪽을 누르면 그리로 가요": "Video küçük pencerede devam ediyor. Oraya gitmek için satırın sağ ucunda tekrar sağa basın"
 };
 export {
   stdin_default as default

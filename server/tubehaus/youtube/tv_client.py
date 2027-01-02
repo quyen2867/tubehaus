@@ -12,7 +12,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from ..core.base import PUBLIC, SABR, SERVER_DIR, STATE, YT, YTDLP, YT_PROXY, env
+from ..core.base import PUBLIC, SABR, SERVER_DIR, STATE, YT, YTDLP, env, ytdlp_way
 from ..streams.hls import _atrack
 from ..core.logs_caches import log
 from ..captions.ytdlp import get
@@ -28,7 +28,7 @@ from .video import _sabr, age_gated, eng_player, eng_sabr, gv_remember, sabr_get
 # id is checked every six hours and a new one is read once (a second or two) and kept in STATE/ejs.
 EJS_DIR = os.path.join(SERVER_DIR, "ejs")
 TV_UA = "Mozilla/5.0 (SMART-TV; Linux; Tizen 2.4.0) AppleWebKit/538.1 (KHTML, like Gecko) Version/2.4.0 TV Safari/538.1"
-ENG_TV = ({"clientName": "TVHTML5", "clientVersion": "5.20260707", "deviceMake": "Samsung", "deviceModel": "SmartTV",
+ENG_TV = ({"clientName": "TVHTML5", "clientVersion": "5.20260707", "deviceMake": "Samsung", "deviceModel": "UKS9800",
            "osName": "Tizen", "osVersion": "2.4.0"}, 7, TV_UA)
 _ejs = {"player": None, "sts": 0, "at": 0, "pre": None}
 _ejs_lk = threading.Lock()
@@ -196,7 +196,7 @@ def eng_age_ytdlp(vid):
     yt = shutil.which(YTDLP) or (YTDLP if os.path.exists(YTDLP) else "")
     if not yt:
         return None
-    out = subprocess.run([yt] + (["--proxy", "http://" + YT_PROXY] if YT_PROXY else []) + [
+    out = subprocess.run([yt] + ytdlp_way() + [
         "--extractor-args", "youtube:player_client=web_embedded", "--no-warnings", "-j", "https://www.youtube.com/watch?v=" + vid],
         capture_output=True, text=True, timeout=120, env={**os.environ, "PATH": os.environ.get("PATH", "") + ":/usr/local/bin"})
     try:
@@ -264,20 +264,24 @@ def _fmt(f):
                                  "isDefault": bool(t.get("audioIsDefault"))}
     if f.get("quality") and kind == "video" and "audioQuality" in f:     # a muxed one (formatStreams)
         out["quality"] = f["quality"]
-    if f.get("isDrc") is True:     # a SABR URL (/companion/sabr) has no readable drc=1 tag
+    # a SABR URL (/companion/sabr) has no readable drc=1 tag; a "voice boost" copy (isVb) is no more the plain sound
+    if f.get("isDrc") is True or f.get("isVb") is True:
         out["isDrc"] = True
     return out
 
 
 def _non_drc_first(fs):
-    """the formats with a URL, without YouTube's "stable volume" (isDrc) copies, except a DRC copy whose itag and audio
-    track have no regular copy (some uploads have only DRC audio): hls.py and dash_mpd prefer the regular copies"""
+    """the formats with a URL, without YouTube's "stable volume" (isDrc) and "voice boost" (isVb) copies, except one whose
+    itag and audio track have no regular copy (some uploads have only DRC audio): hls.py and dash_mpd prefer the regular ones"""
     fs = [f for f in fs if f.get("url")]
 
     def key(f):     # the track from audioTrack, else from the xtags (lang=, acont=) of the URL or the format
         return f.get("itag"), _atrack(f)["id"]
-    plain = {key(f) for f in fs if not f.get("isDrc")}
-    return [f for f in fs if not f.get("isDrc") or key(f) not in plain]
+
+    def copy(f):
+        return f.get("isDrc") or f.get("isVb")
+    plain = {key(f) for f in fs if not copy(f)}
+    return [f for f in fs if not copy(f) or key(f) not in plain]
 
 
 def _storyboards(spec, vid):
@@ -430,6 +434,10 @@ def eng_video(vid, hl="", gl="", fast=False):
     if likes is None:
         lb = _first(watch, "likeButtonViewModel") or {}
         likes = eng_count(_txt(_first(lb, "accessibilityText")) or _txt(_first(lb, "title")) or "") or 0
+    views = int(vd.get("viewCount") or 0)
+    if vd.get("isLive"):
+        # the player counts every view since the stream began; the watch page has who is watching now (0: not known yet)
+        views = eng_count(str(_dig(primary, "viewCount", "videoViewCountRenderer", "originalViewCount") or "")) or 0
     subs_text = _txt(owner.get("subscriberCountText"))
     caps = []
     cap_tracks = _dig(d, "captions", "playerCaptionsTracklistRenderer", "captionTracks") or []
@@ -452,7 +460,8 @@ def eng_video(vid, hl="", gl="", fast=False):
         lang = t.get("languageCode") or ""
         label = _txt(t.get("name")) or lang
         if t.get("kind") == "asr" and "auto-generated" not in label:
-            label += " (auto-generated)"
+            # YouTube's own mark in the viewer's language ("영어 (자동 생성됨)") gives way to the one looked for by name
+            label = re.sub(r"\s*[(（][^()（）]*[)）]\s*$", "", label) + " (auto-generated)"
         caps.append({"label": label, "language_code": lang, "kind": t.get("kind") or "", "baseUrl": t["baseUrl"]})
     with eng_caps_lk:
         eng_caps[vid] = (time.time(), caps)
@@ -471,7 +480,7 @@ def eng_video(vid, hl="", gl="", fast=False):
         "videoThumbnails": _vthumbs(vid), "storyboards": _storyboards(_dig(d, "storyboards", "playerStoryboardSpecRenderer", "spec"), vid),
         "description": desc, "descriptionHtml": eng_text_html(secondary.get("attributedDescription")) or html_escape(desc),
         "published": published, "publishedText": rel_text,
-        "keywords": vd.get("keywords") or [], "viewCount": int(vd.get("viewCount") or 0), "likeCount": likes, "dislikeCount": 0,
+        "keywords": vd.get("keywords") or [], "viewCount": views, "likeCount": likes, "dislikeCount": 0,
         "paid": False, "premium": False, "isFamilyFriendly": bool(meta.get("isFamilySafe", True)),
         "allowedRegions": meta.get("availableCountries") or [], "genre": meta.get("category") or "", "genreUrl": None,
         "author": vd.get("author") or _txt(owner.get("title")), "authorId": author_id, "authorUrl": "/channel/" + author_id,
@@ -534,7 +543,8 @@ def _related_token(tok, vid=None):
         raw = base64.urlsafe_b64decode(t + "=" * (-len(t) % 4))
     except ValueError:
         return None
-    m = re.match(rb"\x08([\x80-\xff]?[\x00-\x7f])\x12\r\x12\x0b([\w-]{11})", raw)
+    # (field 2 held the id alone until December 2026; now the player's settings come after it)
+    m = re.match(rb"\x08([\x80-\xff]?[\x00-\x7f])\x12[\x80-\xff]?[\x00-\x7f]\x12\x0b([\w-]{11})", raw)
     if not m or vid and m.group(2) != vid.encode():
         return None
     n = sum((b & 0x7F) << 7 * i for i, b in enumerate(m.group(1)))
@@ -581,7 +591,7 @@ def eng_caption(vid, label="", lang="", tlang=""):
     if tlang:
         qs.append(("tlang", tlang))
     u = urllib.parse.urlunsplit(sp._replace(query=urllib.parse.urlencode(qs)))
-    if re.search(r"[?&]exp=[^&]*xpe", u) and _sabr["ok"]:
+    if re.search(r"[?&]exp=[^&]*xp[ev]", u) and _sabr["ok"]:
         # a web caption address that wants a token (a video only SABR plays): the SABR helper fetches it with one
         try:
             with sabr_get("/caption?" + urllib.parse.urlencode({"u": u, "v": vid}), timeout=40) as r:

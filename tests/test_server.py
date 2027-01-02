@@ -6,6 +6,7 @@ import base64
 import concurrent.futures
 import contextlib
 import gzip
+import http.client
 import http.server
 import importlib.util
 import io
@@ -25,6 +26,8 @@ import urllib.parse
 
 STATE = tempfile.mkdtemp(prefix="tubehaus-test-")
 os.environ.update(HT_STATE=STATE, HT_YT_PROXY="", HT_WARP_ROTATE="0")
+from unittest import mock
+
 from server_modules import load      # (after the environment above: the settings are read as it loads)
 
 ts = load()
@@ -1574,6 +1577,42 @@ class ShortsRecommender(unittest.TestCase):
                 with self.subTest(info=info, first=pair[0]["src"]):
                     out = ts.shorts_rank(d, pair + [other], 5, blocked=[self.CAT], rnd=random.Random(1))
                     self.assertEqual([v["id"] for v in out], [other["id"]])
+
+    def test_next_shorts_are_judged_by_title_and_channel_name(self):
+        # #576: YouTube's next Shorts come as ids; their names are looked up, then the same filters apply to them
+        import random
+        from tubehaus.web import link_preview
+        names = {"aaaaaaaaaaa": ("Something", "Dog Shorts"), "bbbbbbbbbbb": ("Volcano erupts", "Earth"), "ccccccccccc": None}
+        saved, link_preview.preview_info = link_preview.preview_info, \
+            lambda vid: names[vid] and {"title": names[vid][0], "author": names[vid][1]}
+        try:
+            items = ts._sh_named([{"id": v, "src": "reel", "title": "", "authorId": ""} for v in names], {"Dog Shorts": self.DOG})
+        finally:
+            link_preview.preview_info = saved
+        self.assertEqual([v.get("by") for v in items], [self.DOG, "name:Earth", None])
+        d = {"seen": {}, "ch": {self.DOG: -3}, "kw": {}}
+        self.assertEqual({v["id"] for v in ts.shorts_rank(d, items, 5, rnd=random.Random(1))}, {"bbbbbbbbbbb", "ccccccccccc"})
+        self.assertEqual({v["id"] for v in ts.shorts_rank(d, items, 5, rnd=random.Random(1), blocked=["name:Earth"])}, {"ccccccccccc"})
+
+    def test_a_copy_of_a_disliked_short_stays_away(self):
+        import random
+        ts.shorts_signal({"id": "aaaaaaaaaaa", "authorId": self.CAT, "author": "x", "title": "Cheap jacket market prices haul",
+                          "watched": 1, "len": 30, "disliked": True})
+        d = ts._sh_load()
+        items = [{"id": "ddddddddddd", "title": "Cheap jacket market prices haul 2", "authorId": self.DOG, "src": "pop"},
+                 {"id": "eeeeeeeeeee", "title": "Volcano market", "authorId": self.DOG, "src": "pop"}]
+        self.assertEqual([v["id"] for v in ts.shorts_rank(d, items, 5, rnd=random.Random(1))], ["eeeeeeeeeee"])
+
+    def test_one_channel_or_topic_doesnt_go_on_in_the_next_batch(self):
+        import random
+        d = {"seen": {}, "ch": {self.CAT: 5}, "kw": {}}
+        cats = [{"id": "c%010d" % i, "title": "#homelander", "authorId": self.CAT, "src": "chan"} for i in range(4)]
+        rest = [{"id": "o%010d" % i, "title": "", "authorId": "UC%022d" % i, "src": "kw"} for i in range(5)]
+        before = [[self.CAT, ["homelander"]]] * 2
+        out = ts.shorts_rank(d, cats + rest, 5, rnd=random.Random(1), before=before)
+        self.assertEqual({v["id"] for v in out}, {v["id"] for v in rest})
+        # nothing else to show: the same channel again rather than an empty page
+        self.assertEqual(len(ts.shorts_rank(d, cats, 5, rnd=random.Random(1), before=before)), 2)
 
     def test_learned_filters_every_source_and_topics_vary(self):
         # #576: a swiped-away channel's popular Shorts don't come back in the "new" slots, YouTube's next Shorts are
@@ -5030,6 +5069,35 @@ class KeptOnServer(unittest.TestCase):
         v = ts._saved_index()["ccccccccccc"]
         self.assertEqual((v["title"], v["authorId"], v["len"], v["size"]), ("Skit", "UC" + "a" * 22, 61, 100))
 
+    def test_auto_save_waits_for_a_stream_to_become_a_video(self):
+        # #700: looked at while it was on, a stream counted as tried and was never saved
+        cid, now = "UC" + "l" * 22, time.time()
+        saved = {k: getattr(ts, k) for k in ("_lib_owners", "_yt_load", "_video_json", "ytdl_start")}
+        state, started = {"liveNow": True}, []
+        fmts = [{"type": 'video/mp4; codecs="avc1"', "resolution": "720p", "itag": "136"}, {"type": 'audio/mp4; codecs="mp4a"', "itag": "140"}]
+        ts._lib_owners, ts._yt_load = lambda: [None], lambda u=None: {"subs": {cid: {}}}
+        ts._video_json = lambda vid: dict(state, adaptiveFormats=fmts, lengthSeconds=600)
+        ts.ytdl_start = lambda b: (started.append(b["id"]), (200, {"job": "x"}))[1]
+        ts.yt_feed["items"][cid] = [{"id": "livestream1", "published": now - 3600, "title": "Live"}]
+        ts.autosave_waiting.clear()
+        try:
+            self.assertTrue(ts.autosave_once())                          # on: later
+            self.assertFalse(ts.autosave_once())                         # not again at once
+            due = lambda: ts.autosave_waiting.update(livestream1=(0, now))
+            state.clear(); state["isPostLiveDvr"] = True; due()
+            ts.yt_feed["items"][cid][0]["published"] = now - 3 * 86400   # set up days before it ended
+            ts.autosave_once()
+            self.assertEqual(started, [])
+            state.clear(); due()
+            ts.autosave_once()
+            self.assertEqual(started, ["livestream1"])
+            self.assertFalse(ts.autosave_once())                         # tried, once
+        finally:
+            for k, v in saved.items():
+                setattr(ts, k, v)
+            ts.yt_feed["items"].pop(cid, None)
+            ts.autosave_waiting.clear()
+
     def test_ranges(self):
         ts.saved_add("ddddddddddd", self.file(), "webm", {})
         path, ctype = ts.saved_file("ddddddddddd")
@@ -5196,6 +5264,22 @@ class SharedPlaylists(unittest.TestCase):
         self.assertEqual(self.post("sh_ben", "list", list=self.sh, video=self.V, on=False)[1]["playlist"]["count"], 1)
         self.assertEqual(self.lib("sh_anna")["playlists"][self.hp]["count"], 1)
         self.assertEqual(ts._yt_load("sh_ben")["playlists"], {})              # nothing of it in the other library
+
+    def test_the_bell_tells_of_invitations_and_additions(self):
+        news = lambda user: (setattr(ts._req, "user", user), ts.ytlib_query("/api/p/yt/pl/news", {}))[1]
+        self.post("sh_anna", "pl/invite", id=self.hp, user="sh_ben")
+        self.assertEqual(news("sh_ben"), {"invites": [{"id": self.sh, "title": "Family", "owner": "sh_anna"}], "added": []})
+        self.post("sh_ben", "pl/join", id=self.sh, on=True)
+        self.assertEqual(news("sh_ben"), {"invites": [], "added": []})        # (what was in it before isn't news)
+        self.post("sh_ben", "list", list=self.sh, video=self.W, on=True)
+        self.assertEqual([(x["list"], x["by"], x["id"], x["title"], x["video"]) for x in news("sh_anna")["added"]],
+                         [(self.hp, "sh_ben", self.W["id"], "Family", "Song")])
+        self.assertEqual(news("sh_ben")["added"], [])                          # not one's own
+        self.assertEqual(news("sh_eve"), {"invites": [], "added": []})
+        lib = ts._yt_load("sh_anna")
+        lib["playlists"][self.hp]["items"][1]["added"] -= 15 * 86400
+        ts.lib_save(ts._ytlib_file("sh_anna"), lib)
+        self.assertEqual(news("sh_anna")["added"], [])                         # two weeks old
 
     def test_the_owner_decides(self):
         self.join()
@@ -6244,6 +6328,20 @@ class PlaylistPages(unittest.TestCase):
 class TopicPages(unittest.TestCase):
     """YouTube's topic pages (Music, Live, ...): shelves read from its browse answer."""
 
+    def test_a_number_in_the_channels_name_is_not_the_views(self):
+        # next to a video, December 2026: the channel's name is not linked
+        part = lambda *t: {"metadataParts": [{"text": {"content": x}} for x in t]}
+        v = {"lockupViewModel": {"contentId": "a" * 11, "contentType": "LOCKUP_CONTENT_TYPE_VIDEO", "metadata": {"lockupMetadataViewModel": {
+            "title": {"content": "Film"}, "metadata": {"contentMetadataViewModel": {"metadataRows": [part("Q36BN"), part("17만", "12년 전")]}}}}}}
+        it = ts.eng_items(v)[0]
+        self.assertEqual((it["author"], it["viewCount"], it["publishedText"]), ("Q36BN", 170000, "12년 전"))
+
+    def test_a_shorts_age_in_search(self):
+        v = {"shortsLockupViewModel": {"onTap": {"innertubeCommand": {"reelWatchEndpoint": {"videoId": "a" * 11}}},
+                                       "overlayMetadata": {"primaryText": {"content": "Short"}, "secondaryText": {"content": "2.7M views · 1 day ago"}}}}
+        it = ts.eng_items(v)[0]
+        self.assertEqual((it["viewCountText"], it["viewCount"], it["publishedText"]), ("2.7M views", 2700000, "1 day ago"))
+
     def test_members_only_lockup_is_left_out(self):
         # a channel page: the "Members only" badge sits in a metadata row of its own (#720)
         def lockup(style):
@@ -6455,6 +6553,13 @@ class RelatedLists(unittest.TestCase):
         code, d = ts.eng_api("/api/v1/videos/%s/related" % self.VID, {"continuation": self.token(ts.RELATED_DEEP)})
         self.assertEqual(code, 200)
         self.assertNotIn("continuation", d)                                          # the last page
+
+    def test_token_with_player_settings(self):
+        # since December 2026 the video's id is followed by the player's settings, short or long
+        for more in ([(24, 0), (25, 0)], [(24, 0), (6, "x" * 380)]):
+            tok = base64.urlsafe_b64encode(ts._pb([(1, 20), (2, [(2, self.VID)] + more), (3, 0), (5, "y" * 40)])).decode()
+            self.assertEqual(ts._related_token(tok, self.VID), 20)
+            self.assertIsNone(ts._related_token(tok, "aaaaaaaaaaa"))
 
     def test_wrong_tokens(self):
         self.answer(self.later_page())
@@ -7381,7 +7486,7 @@ class HouseholdAccounts(unittest.TestCase):
         try:
             b = ts.party_join({"code": rc, "name": "Ben"})[1]
             self.assertEqual([x["id"] for x in b["queue"]["songs"]], [x["id"] for x in songs])
-            self.assertEqual((b["queue"]["rep"], b["queue"]["from"], b["lead"]), ("all", a["me"], False))
+            self.assertEqual((b["queue"]["rep"], b["queue"]["mine"], b["lead"]), ("all", False, False))
             # a message doesn't carry the songs again
             ts.party_update({"code": rc, "me": b["me"], "say": "hi"})
             self.assertNotIn("queue", ts.party_wait({"code": rc, "me": a["me"], "since": str(b["seq"])})[1])
@@ -7403,6 +7508,23 @@ class HouseholdAccounts(unittest.TestCase):
         self.assertEqual((v["kind"], "queue" in v), ("video", False))
         with ts.party_cond:
             ts.parties.pop(v["code"], None)
+
+    def test_party_members_never_see_each_others_ids(self):
+        songs = [{"id": "song0000000", "title": "One"}]
+        a = ts.party_create({"kind": "music", "v": "song0000000", "playing": True, "name": "Ann", "queue": {"songs": songs}})[1]
+        rc = a["code"]
+        try:
+            b = ts.party_join({"code": rc, "name": "Ben"})[1]
+            ts.party_update({"code": rc, "me": a["me"], "react": ts.PARTY_REACTS[0]})
+            ts.party_update({"code": rc, "me": a["me"], "say": "hi"})
+            for me, other, mine in ((a, b, True), (b, a, False)):
+                got = ts.party_wait({"code": rc, "me": me["me"], "since": "0"})[1]
+                self.assertNotIn(other["me"], json.dumps(got))
+                self.assertEqual((got["state"]["mine"], got["queue"]["mine"], got["reacts"][0]["mine"]), (mine,) * 3)
+            self.assertNotIn(a["me"], json.dumps(b))
+        finally:
+            with ts.party_cond:
+                ts.parties.pop(rc, None)
 
     def test_party_join_evicts_stale_members(self):
         code, room = ts.party_create({"v": "dQw4w9WgXcQ", "name": "Host"})
@@ -8363,7 +8485,7 @@ class ImageCache(unittest.TestCase):
                 pass
 
         def run(proxy, pic):
-            return mock.patch.multiple(ts, YT_PROXY=proxy, YT=Way("proxy"), PIC=Way("direct", pic), _IMG_CONNS={},
+            return mock.patch.multiple(ts, YT_WAY=bool(proxy), YT=Way("proxy"), PIC=Way("direct", pic), _IMG_CONNS={},
                                        _IMG_NO_WAY={}, _img_proxied=lambda h: False)
         with mock.patch.object(ts.http.client, "HTTPSConnection", Conn):
             with run("127.0.0.1:40000", OSError("no route")):
@@ -8659,6 +8781,14 @@ class DrcAudioFallbackTest(unittest.TestCase):
                "url": "/companion/sabr?v=drc00000005&itag=251"}
         self.assertTrue(ts._atrack(ts._fmt(raw))["drc"])
         self.assertFalse(ts._atrack(ts._fmt(dict(raw, isDrc=False)))["drc"])
+
+    def test_voice_boost_copy_is_not_the_plain_sound(self):
+        # YouTube lists a sound up to three times under one itag; the voice boost copy can have the highest bitrate
+        plain = {"itag": 140, "mimeType": 'audio/mp4; codecs="mp4a.40.2"', "bitrate": 130992, "url": "/companion/sabr?v=vb000000001&itag=140"}
+        boost = dict(plain, isVb=True, bitrate=131018, url=plain["url"] + "&xtags=" + self._b64_xtags(vb="1"))
+        self.assertEqual(ts._non_drc_first([boost, plain]), [plain])
+        self.assertEqual(ts._non_drc_first([boost]), [boost])
+        self.assertTrue(ts._atrack(ts._fmt(boost))["drc"])
 
     @staticmethod
     def _b64_xtags(**kv):
@@ -10232,14 +10362,14 @@ class RefusedAddress(unittest.TestCase):
     """YouTube answering 403 to every client is about the address: a new one, then the video again"""
 
     def setUp(self):
-        self.saved = ts.it_call, ts.warp_rotate, ts.eng_reroll, ts.WARP_ROTATE, ts.YT_PROXY
+        self.saved = ts.it_call, ts.warp_rotate, ts.eng_reroll, ts.WARP_ROTATE, ts.YT_WAY
         self.rotated, self.rerolled = [], []
         ts.warp_rotate = lambda why, t, gap=0: (self.rotated.append(why), True)[1]
         ts.eng_reroll = lambda: (self.rerolled.append(1), True)[1]
-        ts.WARP_ROTATE, ts.YT_PROXY = True, "127.0.0.1:1"
+        ts.WARP_ROTATE, ts.YT_WAY = True, True
 
     def tearDown(self):
-        ts.it_call, ts.warp_rotate, ts.eng_reroll, ts.WARP_ROTATE, ts.YT_PROXY = self.saved
+        ts.it_call, ts.warp_rotate, ts.eng_reroll, ts.WARP_ROTATE, ts.YT_WAY = self.saved
 
     def answer(self, *a, **k):
         if not self.rotated:
@@ -10258,6 +10388,47 @@ class RefusedAddress(unittest.TestCase):
         ts.it_call = fail
         self.assertIsNone(ts._eng_player("dQw4w9WgXcQ", 3)[1])
         self.assertEqual(self.rotated, [])
+
+    def test_a_box_worker_is_ready_only_when_videos_come(self):
+        import io
+        from tubehaus.core import warp
+        from tubehaus.youtube import video
+        way = os.path.join(STATE, "tunnel-settle")
+        open(way, "w").close()
+        turns, slept, ready, works = [], [], [], [2]
+        left = [6, 0, 3, 3]                                 # how many new addresses it could have; it takes one each time
+
+        def rotate(why, started, gap=0):
+            if not left[len(slept)]:
+                return False
+            left[len(slept)] -= 1
+            turns.append(why)
+            return True
+
+        def opened(url, headers, timeout):
+            ready.append(warp.settled["ok"])
+            if len(turns) < works[0]:                       # the player answers, the video servers don't
+                raise urllib.error.HTTPError(url, 403, "Forbidden", {}, None)
+            return io.BytesIO(b"video")
+        answer = {"playabilityStatus": {"status": "OK"}, "streamingData": {"adaptiveFormats": [{"url": "https://x/"}]}}
+        with mock.patch.multiple(video, YT_FROM=way, YT_WAY=True, WARP_ROTATE=True, warp_rotate=rotate, yt_open=opened,
+                                 it_call=lambda *a, **k: answer, _doubt={"at": 0.0, "lk": threading.Lock()}), \
+                mock.patch.object(warp, "YT_FROM", way), mock.patch.dict(warp.settled, ok=False), \
+                mock.patch.object(video.time, "sleep", slept.append):
+            self.assertTrue(warp.warp_missing())
+            video.warp_settle()
+            self.assertFalse(warp.warp_missing())
+            self.assertEqual((left, set(ready), len(slept)), ([5, 0, 2, 3], {False}, 3))
+            self.assertTrue(all(0.7 * w <= s <= 1.5 * w for s, w in zip(slept, (60, 120, 240))), slept)
+            seen = []
+            with mock.patch.object(video, "warp_settle", lambda: seen.append(warp.settled["ok"])):
+                video.warp_doubt()                          # it still works: nothing changes
+                [t.join(5) for t in threading.enumerate() if t.name == "warp-doubt"]
+                self.assertEqual((seen, warp.settled["ok"]), ([], True))
+                works[0], video._doubt["at"] = 99, 0.0
+                video.warp_doubt()
+                [t.join(5) for t in threading.enumerate() if t.name == "warp-doubt"]
+                self.assertEqual(seen, [False])
 
     def test_checked_at_the_start(self):
         ts.it_call = self.answer
@@ -10372,6 +10543,215 @@ class SabrLoginRequired(unittest.TestCase):
         self.assertEqual([w for w, _ in self.rotated], ["watch page sorry"])
 
 
+class WorkerBox(unittest.TestCase):
+    """server/box.py: all the stream workers of a machine in one program"""
+    def test_compose(self):
+        f = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "deploy", "box.py")
+        spec = importlib.util.spec_from_file_location("box_compose", f)
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        out = m.compose(12)
+        self.assertIn('HT_BOX_WORKERS: "12"', out)
+        self.assertNotIn("../server", out)
+        self.assertIn("../server:/app/server:ro", m.compose(1, checkout=True))
+        self.assertIn('HT_BOX_FROM: "21"', m.compose(2, first=21))
+        self.assertEqual(re.findall(r"(?m)^  (\w+):", out), ["caddy", "box", "box"])       # one program (and its volume)
+
+    def test_ports(self):
+        f = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "server", "box.py")
+        spec = importlib.util.spec_from_file_location("box", f)
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        self.assertEqual([m.port_of(n) for n in (1, 9, 10, 31)], [3101, 3109, 31010, 31031])
+
+    def test_the_helper_is_asked_for_and_asked_again(self):
+        """a worker's thread of the shared helper: begun before each request, on the port it names; one that was just
+        ending, or whose deno begins again, is asked once more, and not for ever"""
+        calls, saved = [], (ts.SABR_BOX, ts.SABR_BOX_WAIT, ts.urllib.request.urlopen)
+        down = {"n": 2}
+
+        def urlopen(r, timeout=0):
+            url = r if isinstance(r, str) else r.full_url
+            calls.append(url.split("127.0.0.1:")[1])
+            if down["n"] > 0 and len(calls) > 1:
+                down["n"] -= 1
+                raise urllib.error.URLError(ConnectionRefusedError())
+            return io.BytesIO(b"%d" % (5000 + len(calls)) if "start" in url else b"ok")
+        ts.SABR_BOX, ts.urllib.request.urlopen = "http://127.0.0.1:1/start?x=3", urlopen
+        try:
+            self.assertEqual(ts.sabr_get("/track?v=x").read(), b"ok")
+            self.assertEqual(calls, ["1/start?x=3", "5001/track?v=x", "1/start?x=3", "1/start?x=3", "5004/track?v=x"])
+            down["n"], ts.SABR_BOX_WAIT = 10**6, 0.5
+            t0 = time.time()
+            with self.assertRaises(OSError):
+                ts.sabr_get("/track?v=x")
+            self.assertLess(time.time() - t0, 3)
+        finally:
+            ts.SABR_BOX, ts.SABR_BOX_WAIT, ts.urllib.request.urlopen = saved
+
+    def test_a_worker_without_its_way_out_says_so(self):
+        """its tunnel is down: its health is a 503, so the main server sends nobody there"""
+        from tubehaus.core import warp
+        saved = warp.YT_FROM
+        try:
+            warp.YT_FROM = os.path.join(STATE, "no-such-tunnel")
+            self.assertFalse(ts.health()["ok"])
+            open(warp.YT_FROM, "w").close()
+            self.assertTrue(ts.health()["ok"])
+            warp.YT_FROM = ""
+            self.assertTrue(ts.health()["ok"])
+        finally:
+            warp.YT_FROM = saved
+
+    def test_everything_to_youtube_leaves_from_the_tunnel(self):
+        """from the address in the file, a new one as soon as it changes; without it nothing goes out at all"""
+        from tubehaus.core import base
+        seen, saved = [], base.YT_FROM
+        srv = socket.create_server(("127.0.0.1", 0))
+        srv.settimeout(5)
+        way = os.path.join(STATE, "tunnel")
+        try:
+            base.YT_FROM = way
+            for a in ("127.0.0.5", "127.0.0.9") if platform.system() != "Darwin" else ("127.0.0.1",):
+                with open(way, "w") as fh:
+                    fh.write(a + "\n")
+                self.assertEqual(base.ytdlp_way(), ["--source-address", a])
+                base._connect_from(srv.getsockname(), 5).close()
+                c, who = srv.accept()
+                c.close()
+                seen.append(who[0] == a)
+            self.assertTrue(all(seen))
+            self.assertIsInstance(base.yt_conn("www.youtube.com", 5), base._FromWay)
+            with open(way, "w") as fh:
+                fh.write("10.99.1.2")                      # the tunnel's address is gone from this machine
+            with self.assertRaises(OSError):
+                base._connect_from(srv.getsockname(), 5)
+            os.remove(way)
+            for go in (lambda: base._connect_from(srv.getsockname(), 5), lambda: base.yt_conn("www.youtube.com", 5).connect(), base.ytdlp_way):
+                with self.assertRaises(OSError):
+                    go()
+            srv.settimeout(0.2)
+            with self.assertRaises(OSError):
+                srv.accept()                               # nothing came another way
+        finally:
+            base.YT_FROM = saved
+            srv.close()
+
+    def test_a_video_goes_from_the_helpers_files_to_the_player(self):
+        """each byte once and in order, over the ends of the helper's files, also when a file is taken away under it, and
+        when the helper ends in the middle and begins again on another port"""
+        from tubehaus.streams import sabr_file
+        data = os.urandom(3_000_000)
+        d = os.path.join(STATE, "helper")
+        os.makedirs(d, exist_ok=True)
+        block, said = 1_000_000, []
+        state = {"die": 2, "hide": True, "port": 0}
+
+        def put(k):
+            with open(os.path.join(d, "f.%d" % k), "wb") as fh:
+                fh.write(data[k * block:(k + 1) * block])
+
+        class Helper(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_GET(self):
+                q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query))
+                said.append((self.path.split("?")[0], q))
+                m = re.match(r"bytes=(\d+)-(\d*)", self.headers.get("Range") or "")
+                start, end = int(m[1]) if m else 0, int(m[2]) if m and m[2] else len(data) - 1
+                if self.path.startswith("/left"):
+                    return self.answer(200, b"bye")
+                if start >= len(data):
+                    return self.answer(416, b"")
+                at = int(q.get("at") or start)
+                k = at // block
+                if k == 2 and state["die"]:                 # the helper is gone, and gone again when asked once more
+                    state["die"] -= 1
+                    self.close_connection = True
+                    return
+                if k == 1 and state["hide"] and not q.get("lost"):
+                    if os.path.exists(os.path.join(d, "f.1")):
+                        os.remove(os.path.join(d, "f.1"))
+                else:
+                    put(k)
+                n = min(end + 1, (k + 1) * block, at + 300_000) - at
+                self.answer(200, json.dumps({"path": os.path.join(d, "f.%d" % k), "off": at - k * block, "n": n, "rq": 7, "start": start,
+                                             "end": end, "length": len(data), "type": "video/mp4", "ranged": bool(m)}).encode())
+
+            def answer(self, code, b):
+                self.send_response(code)
+                self.send_header("Content-Length", str(len(b)))
+                self.end_headers()
+                self.wfile.write(b)
+
+            def log_message(self, *a):
+                pass
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Helper)
+        srv.daemon_threads = True
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+        def play(rng, read=None):
+            a, b = socket.socketpair()
+            f = sabr_file.SabrFile("v=x&itag=1", rng)
+            got = []
+
+            def reader():
+                while True:
+                    x = b.recv(65536)
+                    if not x:
+                        return
+                    got.append(x)
+                    if read and sum(map(len, got)) > read:
+                        return b.close()
+            t = threading.Thread(target=reader)
+            t.start()
+            try:
+                f.send_to(a)
+            finally:
+                f.close()
+                a.close()
+                t.join(5)
+                b.close()
+            return b"".join(got)
+        try:
+            with mock.patch.object(sabr_file, "sabr_port", lambda: srv.server_port):
+                self.assertTrue(play(None) == data)
+                self.assertEqual(state["die"], 0)
+                self.assertTrue(any(q.get("lost") for _, q in said))
+                self.assertEqual(said[-1][0], "/left")
+                state["hide"] = False
+                self.assertTrue(play("bytes=999990-1000009") == data[999990:1000010])
+                self.assertTrue(play("bytes=2999999-") == data[-1:])
+                with self.assertRaises(urllib.error.HTTPError) as e:
+                    play("bytes=3000000-")
+                self.assertEqual(e.exception.code, 416)
+                with self.assertRaises(OSError):                # the player leaves: no more is asked for, and the helper hears it
+                    play(None, read=200_000)
+                self.assertEqual(said[-1][0], "/left")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_requests_are_counted(self):
+        """a worker may only begin anew while nothing is being answered; health checks are nobody watching"""
+        srv = ts.Server(("127.0.0.1", 0), ts.H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            for path, seen in (("/api/p/health", False), ("/api/p/nothing", True)):
+                c = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=10)
+                c.request("GET", path)
+                c.getresponse().read()
+                c.close()
+                for _ in range(100):
+                    if not srv.busy and bool(srv.last) == seen:
+                        break
+                    time.sleep(0.02)
+                self.assertEqual((srv.busy, bool(srv.last)), (0, seen), path)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
 class MoreWorkers(unittest.TestCase):
     """deploy/more-workers.py: many workers on one box, two of them making the tokens"""
 
@@ -10388,6 +10768,60 @@ class MoreWorkers(unittest.TestCase):
         self.assertIn("HT_WORKER_URL: https://${TUBEHAUS_WORKER_SITE}/w30\n", y)
         self.assertNotIn("../server", y)
         self.assertEqual(m.compose(30, True).count("../server"), 30)
+
+
+class LiveCorsHeaders(unittest.TestCase):
+    """Live endpoints emit a single Access-Control-Allow-Origin header."""
+
+    def _serve(self):
+        import http.client
+        srv = ts.Server(("127.0.0.1", 0), ts.H)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        self.addCleanup(lambda: (srv.shutdown(), srv.server_close(), t.join(5)))
+
+        def req(method, path):
+            c = http.client.HTTPConnection("127.0.0.1", srv.server_port, timeout=10)
+            c.request(method, path)
+            r = c.getresponse()
+            body = r.read()
+            c.close()
+            return r.status, body, r
+        return req
+
+    def test_live_responses_send_cors_once(self):
+        class FakeResp:
+            headers = {"Content-Type": "application/vnd.apple.mpegurl", "Cache-Control": "no-cache"}
+            def read(self):
+                return b"#EXTM3U\n"
+
+        saved = ts.sabr_get, ts.LIVECC_ENGINES, ts.WORKER_ID
+        ts.sabr_get = lambda *a, **k: FakeResp()
+        ts.LIVECC_ENGINES = []
+        ts.WORKER_ID = ""
+        self.addCleanup(lambda: setattr(ts, "sabr_get", saved[0]) or setattr(ts, "LIVECC_ENGINES", saved[1]) or setattr(ts, "WORKER_ID", saved[2]))
+
+        req = self._serve()
+
+        st, _, r = req("GET", "/api/p/live/sabr/master.m3u8?v=abcdefghijk")
+        self.assertEqual(st, 200)
+        self.assertEqual(r.headers.get_all("Access-Control-Allow-Origin"), ["*"])
+
+        st, _, r = req("GET", "/api/p/live/abcdefghijk/cc.json")
+        self.assertEqual(st, 200)
+        self.assertEqual(r.headers.get_all("Access-Control-Allow-Origin"), ["*"])
+
+        st, _, r = req("OPTIONS", "/api/p/live/abcdefghijk.m3u8")
+        self.assertEqual(st, 204)
+        self.assertEqual(r.headers.get_all("Access-Control-Allow-Origin"), ["*"])
+
+        st, _, r = req("GET", "/api/p/live/bad")
+        self.assertEqual(st, 400)
+        self.assertEqual(r.headers.get_all("Access-Control-Allow-Origin"), ["*"])
+
+        st, _, r = req("HEAD", "/api/p/live/abcdefghijk.m3u8")
+        self.assertEqual(st, 200)
+        self.assertEqual(r.headers.get_all("Access-Control-Allow-Origin"), ["*"])
 
 
 if __name__ == "__main__":
